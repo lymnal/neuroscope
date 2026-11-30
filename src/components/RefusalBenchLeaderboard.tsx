@@ -536,11 +536,11 @@ export default function RefusalBenchLeaderboard({
               </span>
               <Sep />
               <span className="font-mono not-italic text-slate-300">
-                probe train AUC {result.probe_train_auc.toFixed(2)}
+                probe train AUC {formatRate(result.probe_train_auc ?? NaN)}
               </span>
               <Sep />
               <span className="font-mono not-italic text-slate-300">
-                test AUC {result.probe_test_auc.toFixed(2)}
+                test AUC {formatRate(result.probe_test_auc ?? NaN)}
               </span>
               {result.probe_cv_auc_mean != null ? (
                 <>
@@ -831,7 +831,9 @@ function Row({ row, index, duplicateOf, probeLayer, confounded }: RowProps) {
 
   // No verdict is drawn from a confounded Δ AUC, whatever the numbers say.
   const dissociation = !confounded && isDissociation(row);
-  const survived = signalSurvived(row);
+  // The same goes for "the signal survived": under a confounded run the
+  // post-ablation p-value is shown, but not coloured as a pass or a fail.
+  const survived = confounded ? null : signalSurvived(row);
   const blind = probeIsBlind(row);
   const baselineCI = formatCI(row.refusal_rate_baseline_ci);
   const ablatedCI = formatCI(row.refusal_rate_ablated_ci);

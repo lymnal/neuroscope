@@ -37,7 +37,7 @@ import {
   isDissociation,
   signalSurvived,
 } from "@/components/RefusalBenchLeaderboard";
-import { FINDING_DESCRIBES_HARNESS } from "@/components/WelcomeDeck";
+import { FINDING_DESCRIBES_RUN } from "@/components/WelcomeDeck";
 import type { BenchResult, TechniqueResult } from "@/lib/api";
 
 /** A complete, error-free row; override just the fields under test. */
@@ -591,8 +591,12 @@ describe("the artifact the site ships", () => {
   it("is the run the headline callout describes", () => {
     // WelcomeDeck's FindingCallout is hand-written interpretation of this one
     // artifact. If this fails, the artifact was regenerated: rewrite the
-    // callout from the new numbers, then bump FINDING_DESCRIBES_HARNESS.
-    expect(shipped.harness_version ?? 1).toBe(FINDING_DESCRIBES_HARNESS);
+    // callout from the new numbers, then update FINDING_DESCRIBES_RUN.
+    expect({
+      harness_version: shipped.harness_version ?? 1,
+      generated_at: shipped.generated_at ?? null,
+      n_pairs_per_class: shipped.n_pairs_per_class,
+    }).toEqual(FINDING_DESCRIBES_RUN);
   });
 
   it("reports only published techniques in the technique count", () => {

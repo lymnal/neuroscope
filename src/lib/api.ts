@@ -196,8 +196,9 @@ export interface BenchResult {
   layer: number;
   n_extraction_pairs: number;
   n_eval_prompts: number;
-  probe_train_auc: number;
-  probe_test_auc: number;
+  // Null only if no technique got as far as training the probe.
+  probe_train_auc: number | null;
+  probe_test_auc: number | null;
   /** Cross-validated probe AUC — the honest metric when n << d_model. Optional. */
   probe_cv_auc_mean?: number | null;
   probe_cv_auc_std?: number | null;
@@ -304,11 +305,44 @@ async function fetchJson<T>(
   if (!response.ok) {
     const body = await response.text().catch(() => "No response body");
     throw new Error(
-      `API request failed: ${response.status} ${response.statusText} — ${body}`,
+      `API request failed: ${response.status} ${response.statusText} — ${describeErrorBody(body)}`,
     );
   }
 
   return response.json() as Promise<T>;
+}
+
+/**
+ * The reason inside an error response, without the JSON around it.
+ *
+ * The backend answers a rejected request with `{"detail": "prompt is 1,300
+ * tokens, which exceeds…"}`, and request-shape errors with a list of
+ * `{loc, msg}`. Panels print the thrown message as is, so pull the sentence
+ * out; anything that is not that shape is passed through untouched.
+ */
+export function describeErrorBody(body: string): string {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return body;
+  }
+  if (typeof parsed !== "object" || parsed === null || !("detail" in parsed)) {
+    return body;
+  }
+  const detail = (parsed as { detail: unknown }).detail;
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) {
+    const reasons = detail.flatMap((item: unknown) => {
+      if (typeof item !== "object" || item === null) return [];
+      const { loc, msg } = item as { loc?: unknown; msg?: unknown };
+      if (typeof msg !== "string") return [];
+      const field = Array.isArray(loc) ? loc.filter((p) => p !== "body").join(".") : "";
+      return [field ? `${field}: ${msg}` : msg];
+    });
+    if (reasons.length > 0) return reasons.join("; ");
+  }
+  return body;
 }
 
 async function postJson<T>(

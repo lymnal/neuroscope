@@ -155,15 +155,23 @@ export default function WelcomeDeck() {
 }
 
 /**
- * Harness version of the run the callout below describes.
+ * Which run the callout below describes.
  *
  * The callout is hand-written interpretation of one specific artifact
  * (public/bench/refusal_bench_default.json), so it goes stale the moment that
- * artifact is regenerated. tests/unit/benchStats.test.ts compares this number
- * to the shipped artifact's `harness_version` and fails when they differ —
- * rewrite the callout from the new numbers, then bump this.
+ * artifact is regenerated. tests/unit/benchStats.test.ts compares these
+ * fields to the shipped artifact and fails when any differs — rewrite the
+ * callout from the new numbers, then update this.
+ *
+ * The harness version alone is not enough: a second run on the same harness
+ * has new numbers too. The date and the sample size tell those apart. The
+ * current artifact predates `generated_at`, hence null.
  */
-export const FINDING_DESCRIBES_HARNESS = 1;
+export const FINDING_DESCRIBES_RUN = {
+  harness_version: 1,
+  generated_at: null as string | null,
+  n_pairs_per_class: 20,
+};
 
 /**
  * States the result up front, including what is wrong with it.

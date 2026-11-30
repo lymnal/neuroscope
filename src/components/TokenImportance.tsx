@@ -18,7 +18,10 @@ export default function TokenImportance({ prompt }: TokenImportanceProps) {
     if (!targetToken.trim() || !prompt.trim()) return;
     setIsLoading(true);
     try {
-      await runGradients(prompt, targetToken.trim());
+      // Only the end is trimmed. " Paris" and "Paris" are different tokens,
+      // and mid-sentence it is the one with the leading space the model
+      // predicts, so a space typed at the start is part of the target.
+      await runGradients(prompt, targetToken.trimEnd());
     } finally {
       setIsLoading(false);
     }
