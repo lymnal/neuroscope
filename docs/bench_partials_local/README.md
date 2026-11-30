@@ -60,15 +60,19 @@ cd backend && .venv/bin/python scripts/run_bench_local.py --n 50 --device cpu
   prompts per class at the 75/25 split, so 24 AUC points).
 - The default technique list is the six published techniques plus the
   `random` control, which is appended as a seventh row marked `is_control`.
-- The public artifact is replaced only when a run covers all six techniques,
-  and it is written to a temporary file and renamed, so an interrupted run
-  cannot leave a half-written result. `--no-publish` keeps a run out of
-  `public/` entirely; `--publish` forces a partial run in.
+- The public artifact is replaced only when all six techniques completed
+  without error, and it is written to a temporary file and renamed, so
+  neither a failed nor an interrupted run can replace the shipped result.
+  `--no-publish` keeps a run out of `public/` entirely; `--publish` forces a
+  partial run in, though never one in which nothing completed. The script
+  exits 1 if any technique failed.
 - The artifact records `harness_version`, `prompt_format`, `git_revision` and
-  `generated_at`.
+  `generated_at`. The revision is read before the run writes anything and
+  carries a `-dirty` suffix only if `backend/` has uncommitted changes, so
+  commit the harness before a run you intend to publish.
 - After it lands, rewrite the headline callout in
-  `src/components/WelcomeDeck.tsx` from the new numbers and bump
-  `FINDING_DESCRIBES_HARNESS`; a frontend test fails until that is done.
+  `src/components/WelcomeDeck.tsx` from the new numbers and update
+  `FINDING_DESCRIBES_RUN`; a frontend test fails until that is done.
 
 ## Why CPU and not MPS
 

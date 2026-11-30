@@ -50,10 +50,13 @@ What it does not support:
 
 What the fixed harness (v2) does differently:
 
-- Every forward pass in a run uses one prompt format. The regression test is a
-  null intervention: a hook that returns its input unchanged must move probe
-  AUC and refusal rate by exactly zero. Run against the old harness, the same
+- Every forward pass in a run uses one prompt format, generation included.
+  The regression test is a null intervention: a hook that returns its input
+  unchanged must leave probe AUC exactly where it was and reproduce every
+  baseline completion token for token. Run against the old harness, the same
   test moves AUC from 1.00 to 0.67 on a small test model.
+- The date that Llama's chat template writes into each prompt is fixed, so a
+  prompt is the same text whatever day the run happens on.
 - The chat template no longer yields two start-of-sequence tokens.
 - A random-direction control row shows how far both columns move when the
   ablated direction is arbitrary.
