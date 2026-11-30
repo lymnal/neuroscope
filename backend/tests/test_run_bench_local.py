@@ -6,12 +6,19 @@ its headline result, and until now nothing executed it short of a ~50-minute
 Llama run. Here it runs against the tiny in-memory model, on the same reduced-
 precision CPU path (bfloat16) the real run uses, so the provenance fields, the
 publish guard and the control row are all checked on every CI run.
+
+The publish guard matters most. This script overwrites the one file the
+deployed page presents as its result, so the tests below pin what may replace
+it: a run in which all six techniques completed, and nothing less by default.
 """
 
 from __future__ import annotations
 
+import copy
 import importlib.util
 import json
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -75,6 +82,38 @@ def _artifact(tmp_path: Path) -> Path:
     return tmp_path / "public" / "bench" / "refusal_bench_default.json"
 
 
+SIX = "arditi,wollschlager,cosmic,cheng,maskey,herring"
+
+
+def _fake_techniques(monkeypatch, failing: frozenset = frozenset(), *, how: str = "raises") -> None:
+    """
+    Stand in for the techniques, and make the named ones fail in one of the two
+    ways a technique fails for real: run_bench raises, or it returns a row that
+    carries an error.
+
+    One real Arditi run is made and every technique is answered with a copy of
+    it. These tests are about the script's bookkeeping, not the techniques
+    (test_full_run_publishes_a_self_describing_artifact runs those for real).
+    """
+    from refusal_bench import runner
+
+    real = runner.run_bench
+    cached = []
+
+    def fake(*, technique_names, **kwargs):
+        (name,) = technique_names
+        if name in failing and how == "raises":
+            raise RuntimeError("simulated crash")
+        if not cached:
+            cached.append(real(technique_names=["arditi"], **kwargs))
+        result = copy.deepcopy(cached[0])
+        if name in failing:
+            result.results[0].error = "RuntimeError: simulated failure"
+        return result
+
+    monkeypatch.setattr(runner, "run_bench", fake)
+
+
 def test_full_run_publishes_a_self_describing_artifact(script, monkeypatch, tmp_path):
     assert _run(script, monkeypatch) == 0
 
@@ -121,6 +160,148 @@ def test_partial_run_can_be_published_explicitly(script, monkeypatch, tmp_path):
 
 
 def test_no_publish_wins_even_for_a_full_run(script, monkeypatch, tmp_path):
-    assert _run(script, monkeypatch, "--no-publish", "--techniques",
-                "arditi,wollschlager,cosmic,cheng,maskey,herring") == 0
+    _fake_techniques(monkeypatch)
+    assert _run(script, monkeypatch, "--no-publish", "--techniques", SIX) == 0
     assert not _artifact(tmp_path).exists()
+
+
+# -----------------------------------------------------------------------------
+# A run that failed must not become the shipped result
+# -----------------------------------------------------------------------------
+
+def _sentinel(tmp_path: Path) -> Path:
+    path = _artifact(tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('{"sentinel": true}')
+    return path
+
+
+@pytest.mark.parametrize("how", ["raises", "error_row"])
+def test_a_failed_technique_keeps_a_six_technique_run_from_publishing(
+    script, monkeypatch, tmp_path, capsys, how
+):
+    path = _sentinel(tmp_path)
+    _fake_techniques(monkeypatch, frozenset({"cheng"}), how=how)
+
+    # All six were asked for. Five completed.
+    assert _run(script, monkeypatch, "--techniques", SIX) == 1
+
+    assert json.loads(path.read_text()) == {"sentinel": True}
+    out = capsys.readouterr().out
+    assert "no completed result for ['cheng']" in out
+    assert "FAILED: ['cheng']" in out
+
+
+@pytest.mark.parametrize("flag", [(), ("--publish",)])
+def test_a_run_where_nothing_completed_never_publishes(
+    script, monkeypatch, tmp_path, capsys, flag
+):
+    path = _sentinel(tmp_path)
+    _fake_techniques(monkeypatch, frozenset(SIX.split(",")) | {"random"})
+
+    # --publish overrides "this run is partial", not "this run has no result":
+    # an artifact with no probe numbers is one the leaderboard cannot draw.
+    assert _run(script, monkeypatch, *flag) == 1
+
+    assert json.loads(path.read_text()) == {"sentinel": True}
+    # The summary still prints; it used to crash formatting a missing AUC.
+    out = capsys.readouterr().out
+    assert "no technique completed" in out
+    assert "probe train AUC n/a" in out
+
+
+def test_publish_can_still_ship_a_run_with_one_failure(script, monkeypatch, tmp_path):
+    _fake_techniques(monkeypatch, frozenset({"cheng"}), how="error_row")
+
+    assert _run(script, monkeypatch, "--techniques", SIX, "--publish") == 1
+
+    artifact = json.loads(_artifact(tmp_path).read_text())
+    assert artifact["probe_train_auc"] is not None
+    assert [bool(row["error"]) for row in artifact["results"]] == [
+        False, False, False, True, False, False,
+    ]
+
+
+# -----------------------------------------------------------------------------
+# The device override is the script's, not the process's
+# -----------------------------------------------------------------------------
+
+
+def test_device_override_is_undone_even_when_the_run_dies(script, monkeypatch):
+    import model as model_module
+
+    original = model_module.get_device
+
+    def refuse(name: str):
+        # While the run is live the override is in force...
+        assert model_module.get_device() == "cpu"
+        assert model_module.get_device is not original
+        raise RuntimeError("no such model")
+
+    monkeypatch.setattr(model_module, "load_model", refuse)
+
+    with pytest.raises(RuntimeError, match="no such model"):
+        _run(script, monkeypatch)
+
+    # ...and afterwards it is gone, so nothing else in this process inherits it.
+    assert model_module.get_device is original
+
+
+# -----------------------------------------------------------------------------
+# git_revision
+# -----------------------------------------------------------------------------
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        [
+            "git",
+            "-c", "user.name=test",
+            "-c", "user.email=test@example.invalid",
+            "-c", "commit.gpgsign=false",
+            *args,
+        ],
+        cwd=repo, check=True, capture_output=True, text=True,
+    ).stdout.strip()
+
+
+@pytest.fixture()
+def repo(script, tmp_path) -> Path:
+    """
+    tmp_path as a real git repository shaped like this one: harness code under
+    backend/, and the script's two output files already tracked.
+    """
+    if shutil.which("git") is None:
+        pytest.skip("git is not installed")
+    (tmp_path / "backend" / "harness.py").write_text("VERSION = 1\n")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "bench_result_local_6tech.json").write_text("{}\n")
+    _artifact(tmp_path).parent.mkdir(parents=True)
+    _artifact(tmp_path).write_text("{}\n")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-q", "-m", "initial")
+    return tmp_path
+
+
+def test_revision_is_none_outside_a_git_repository(script):
+    assert script._git_revision() is None
+
+
+def test_a_run_from_a_clean_tree_is_not_stamped_dirty(script, monkeypatch, repo):
+    head = _git(repo, "rev-parse", "--short", "HEAD")
+
+    assert _run(script, monkeypatch, "--techniques", "arditi", "--publish") == 0
+
+    # The run rewrote two tracked files. Stamping after that, tree-wide, is how
+    # every artifact came out "-dirty" whether or not the code had changed.
+    assert _git(repo, "status", "--porcelain", "--untracked-files=no") != ""
+    assert json.loads(_artifact(repo).read_text())["git_revision"] == head
+    # A second run, before anyone commits the first one's output, is clean too.
+    assert script._git_revision() == head
+
+
+def test_uncommitted_harness_changes_are_stamped_dirty(script, repo):
+    head = _git(repo, "rev-parse", "--short", "HEAD")
+    (repo / "backend" / "harness.py").write_text("VERSION = 2\n")
+    assert script._git_revision() == f"{head}-dirty"

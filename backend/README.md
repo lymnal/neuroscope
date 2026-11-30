@@ -50,13 +50,19 @@ A deploy can narrow this further with `NEUROSCOPE_ALLOWED_MODELS` (below).
 The API is public and unauthenticated, so inputs are checked before any model
 work starts. A request is rejected with a 422 and a message saying why when:
 
-- a prompt is longer than the character cap, or does not fit the loaded
-  model's context window once tokenized (generation endpoints count
-  `max_new_tokens` too);
+- a prompt does not fit the loaded model's context window once tokenized.
+  Every endpoint that takes a prompt checks this, in the format the prompt
+  will be run in: prompt lists (`/steering-vector`, `/harmfulness-probe`,
+  `/refusal-bench`) and generation are measured inside the chat template on
+  instruct models, and prompts that are generated from must also leave room
+  for `max_new_tokens`;
+- a prompt for generation or patching (`/generate-steered`,
+  `/ablate-direction`, `/patch`) is longer than 2,000 characters;
 - a steering or ablation vector is not exactly `d_model` long, or contains a
   non-finite value;
-- a `/gradients` target is not a single token;
-- a prompt list is longer than the bench cap.
+- a `/gradients` target is not a single token (the message lists the pieces
+  it was split into);
+- a request carries more than 200 prompts across its lists.
 
 Model endpoints run one at a time behind a lock and off the event loop, so
 `GET /` keeps answering during a long analysis.

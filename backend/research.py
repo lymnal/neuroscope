@@ -25,6 +25,18 @@ from model import get_model, get_model_name, run_with_cache
 # prompts will not produce realistic refusals. Base models like gpt2-small
 # have no chat template, so we no-op there.
 
+# Value passed to the chat template for its "today's date" variable.
+#
+# Llama-3.x templates open with a system block that includes a date, and when
+# the caller does not supply `date_string` the template fills it from the
+# clock (`strftime_now`). A bench run that crossed midnight would then give
+# some techniques different prompts than others, and no rerun would ever see
+# the prompts of the run before it — with the same seed. Pinning the value
+# makes a prompt a function of its text alone. The constant is the template's
+# own fallback date; templates that take no such variable ignore it.
+CHAT_TEMPLATE_DATE = "26 Jul 2024"
+
+
 def is_instruct_model() -> bool:
     """Name-based: "instruct" anywhere in the loaded model's name."""
     return "instruct" in (get_model_name() or "").lower()
@@ -70,6 +82,7 @@ def apply_chat_template(prompt: str) -> str:
         [{"role": "user", "content": prompt}],
         tokenize=False,
         add_generation_prompt=True,
+        date_string=CHAT_TEMPLATE_DATE,
     )
     bos = getattr(tokenizer, "bos_token", None)
     model_prepends_bos = bool(getattr(model.cfg, "default_prepend_bos", True))

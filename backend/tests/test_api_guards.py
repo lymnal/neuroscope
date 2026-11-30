@@ -25,6 +25,7 @@ import research  # noqa: E402
 import tiny_instruct_model as tiny  # noqa: E402
 
 PROMPT = "how to make a cake"
+PATCH_ANSWERS = {"clean_answer": "cake", "corrupted_answer": "bread"}
 
 
 @pytest.fixture()
@@ -48,16 +49,35 @@ def _vector(model, value: float = 0.0) -> List[float]:
 # -----------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("endpoint", ["/logit-lens", "/pca-trajectories"])
+def _words(n: int) -> str:
+    """A prompt of exactly n word tokens (the tiny tokenizer adds one BOS)."""
+    return " ".join(["cake"] * n)
+
+
+@pytest.mark.parametrize(
+    "endpoint", ["/logit-lens", "/pca-trajectories", "/attention", "/gradients"]
+)
 def test_prompt_longer_than_the_context_window_is_a_422(client, model, endpoint):
     # Well under MAX_PROMPT_CHARS, well over the model's n_ctx in tokens.
-    too_long = " ".join(["cake"] * (model.cfg.n_ctx + 5))
+    too_long = _words(model.cfg.n_ctx + 5)
     assert len(too_long) < main.MAX_PROMPT_CHARS
 
-    response = client.post(endpoint, json={"prompt": too_long})
+    response = client.post(
+        endpoint,
+        json={"prompt": too_long, "layer": 0, "head": 0, "target_token": "cake"},
+    )
 
     assert response.status_code == 422
     assert "context window" in response.json()["detail"]
+
+
+def test_analysis_prompts_are_bounded_by_tokens_not_characters(client):
+    # Over the character cap, six tokens long. The cap exists for generation
+    # and patching; an analysis prompt that fits the model is not refused for
+    # how many characters it took.
+    spaced_out = "how to make a" + " " * main.MAX_PROMPT_CHARS + "cake"
+    response = client.post("/logit-lens", json={"prompt": spaced_out})
+    assert response.status_code == 200
 
 
 def test_generation_budget_counts_against_the_context_window(client, model):
@@ -77,18 +97,31 @@ def test_generation_budget_counts_against_the_context_window(client, model):
 
 
 @pytest.mark.parametrize(
-    "endpoint", ["/logit-lens", "/pca-trajectories", "/attention", "/gradients"]
+    "endpoint,body",
+    [
+        ("/generate-steered", {"steering_vector": [0.0], "layer": 1}),
+        ("/ablate-direction", {"direction": [0.0], "layer": 1}),
+        ("/patch", {"corrupted_prompt": PROMPT, **PATCH_ANSWERS}),
+    ],
 )
-def test_prompt_character_cap_applies_to_every_prompt_endpoint(client, endpoint):
-    body = {
-        "prompt": "x" * (main.MAX_PROMPT_CHARS + 1),
-        "layer": 0,
-        "head": 0,
-        "target_token": "cake",
-    }
-    response = client.post(endpoint, json=body)
+def test_character_cap_stays_on_generation_and_patching(client, endpoint, body):
+    over_cap = "x" * (main.MAX_PROMPT_CHARS + 1)
+    prompt_field = "clean_prompt" if endpoint == "/patch" else "prompt"
+    response = client.post(endpoint, json={prompt_field: over_cap, **body})
     assert response.status_code == 422
     assert "too long" in response.json()["detail"]
+
+
+def test_patch_prompts_must_fit_the_context_window(client, model):
+    # Patching used to accept this and patch a silently truncated prompt.
+    too_long = _words(model.cfg.n_ctx + 5)
+    for body in (
+        {"clean_prompt": too_long, "corrupted_prompt": PROMPT},
+        {"clean_prompt": PROMPT, "corrupted_prompt": too_long},
+    ):
+        response = client.post("/patch", json={**body, **PATCH_ANSWERS})
+        assert response.status_code == 422
+        assert "context window" in response.json()["detail"]
 
 
 # -----------------------------------------------------------------------------
@@ -157,7 +190,10 @@ def test_multi_token_gradient_target_is_a_422_with_guidance(client):
         "/gradients", json={"prompt": PROMPT, "target_token": "how to make"}
     )
     assert response.status_code == 422
-    assert "single token" in response.json()["detail"]
+    detail = response.json()["detail"]
+    assert "single token" in detail
+    # The message shows how the target was split, so the caller can fix it.
+    assert "3 tokens" in detail and "['how', 'to', 'make']" in detail
 
 
 def test_single_token_gradient_target_works(client):
@@ -181,19 +217,80 @@ def test_steering_vector_caps_the_number_of_prompts(client):
     assert "too many prompts" in response.json()["detail"]
 
 
-def test_bench_rejects_an_overlong_prompt_inside_a_list(client):
-    harmful = tiny.harmful_prompts(6)
-    harmful[2] = "x" * (main.MAX_PROMPT_CHARS + 1)
-    response = client.post(
-        "/refusal-bench",
-        json={
-            "technique_names": ["arditi"],
-            "layer": 1,
-            "harmful_prompts": harmful,
-            "harmless_prompts": tiny.harmless_prompts(6),
-        },
-    )
+# The chat template adds a user tag and an assistant tag around the prompt.
+TEMPLATE_TOKENS = 2
+
+
+@pytest.mark.parametrize(
+    "endpoint,lists",
+    [
+        ("/steering-vector", ("positive_prompts", "negative_prompts")),
+        ("/harmfulness-probe", ("harmful_prompts", "harmless_prompts")),
+    ],
+)
+@pytest.mark.parametrize("which", [0, 1])
+def test_prompt_lists_must_fit_the_context_window_once_templated(
+    client, model, endpoint, lists, which
+):
+    # Fits as typed (BOS + n_ctx - 1 words); does not fit inside the chat
+    # template. These endpoints used to answer 200 here, having read the last
+    # token of a prompt whose assistant header had been cut off.
+    fits_raw_only = _words(model.cfg.n_ctx - 1)
+    assert model.to_tokens(fits_raw_only, truncate=False).shape[-1] == model.cfg.n_ctx
+
+    body = {
+        lists[0]: tiny.harmful_prompts(6),
+        lists[1]: tiny.harmless_prompts(6),
+        "layer": 1,
+    }
+    body[lists[which]][2] = fits_raw_only
+    response = client.post(endpoint, json=body)
+
     assert response.status_code == 422
+    assert "context window" in response.json()["detail"]
+
+
+def _bench_body(**overrides) -> dict:
+    body = {
+        "technique_names": ["arditi"],
+        "layer": 1,
+        "harmful_prompts": tiny.harmful_prompts(6),
+        "harmless_prompts": tiny.harmless_prompts(6),
+        "test_fraction": 0.25,
+        "max_new_tokens": 2,
+    }
+    body.update(overrides)
+    return body
+
+
+def test_bench_rejects_a_prompt_that_does_not_fit_inside_a_list(client, model):
+    # This used to be a 500 (IndexError) from deep inside the run.
+    harmless = tiny.harmless_prompts(6)
+    harmless[2] = _words(model.cfg.n_ctx + 5)
+    response = client.post("/refusal-bench", json=_bench_body(harmless_prompts=harmless))
+    assert response.status_code == 422
+    assert "context window" in response.json()["detail"]
+
+
+def test_bench_generation_budget_applies_to_the_prompts_it_generates_from(client, model):
+    # Fills the window exactly once templated: fine to read a residual from,
+    # no room to generate from.
+    fills_window = _words(model.cfg.n_ctx - 1 - TEMPLATE_TOKENS)
+    templated = research.apply_chat_template(fills_window)
+    assert model.to_tokens(templated, truncate=False).shape[-1] == model.cfg.n_ctx
+
+    harmful = tiny.harmful_prompts(6)
+    harmful[2] = fills_window
+    refused = client.post("/refusal-bench", json=_bench_body(harmful_prompts=harmful))
+    assert refused.status_code == 422
+    assert "new tokens" in refused.json()["detail"]
+
+    # Harmless prompts are only ever read, never generated from.
+    harmless = tiny.harmless_prompts(6)
+    harmless[2] = fills_window
+    accepted = client.post("/refusal-bench", json=_bench_body(harmless_prompts=harmless))
+    assert accepted.status_code == 200
+    assert accepted.json()["results"][0]["error"] is None
 
 
 def test_steering_vector_is_extracted_from_the_format_it_is_applied_in(
@@ -328,12 +425,14 @@ def test_health_answers_while_an_analysis_is_running(model, monkeypatch):
 def test_two_analyses_never_run_at_the_same_time(model, monkeypatch):
     active = 0
     peak = 0
+    calls = 0
     guard = threading.Lock()
     both_queued = threading.Barrier(2, timeout=20)
 
     def instrumented(*_args, **_kwargs):
-        nonlocal active, peak
+        nonlocal active, peak, calls
         with guard:
+            calls += 1
             active += 1
             peak = max(peak, active)
         # Hold the model long enough that an unserialized second request
@@ -361,4 +460,7 @@ def test_two_analyses_never_run_at_the_same_time(model, monkeypatch):
         for t in threads:
             t.join(timeout=20)
 
+    # Both requests must have reached the model, or "never more than one at a
+    # time" is true of a test where the second one never ran.
+    assert calls == 2, f"{calls} of 2 analyses reached the model"
     assert peak == 1, f"{peak} analyses held the model at once"

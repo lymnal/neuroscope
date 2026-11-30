@@ -37,7 +37,9 @@ def _synthetic_model():
     short = torch.randint(0, cfg.d_vocab, (1, 4))
 
     vocab = {" A": 7, " B": 3}
-    m.to_tokens = lambda s: {"CLEAN": clean, "CORR": corrupted, "SHORT": short}[s]
+    # Accepts the real method's keywords: the endpoint's context-window check
+    # calls to_tokens(prompt, truncate=False).
+    m.to_tokens = lambda s, **_kwargs: {"CLEAN": clean, "CORR": corrupted, "SHORT": short}[s]
     m.to_str_tokens = lambda t, prepend_bos=True: [str(int(x)) for x in t]
     m.to_single_token = lambda s: vocab[s]
     return m

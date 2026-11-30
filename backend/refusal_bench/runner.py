@@ -70,8 +70,9 @@ from .techniques import CONTROLS, TECHNIQUES
 #       did". Templated prompts also carried a doubled BOS token. (GPT-2 has no
 #       chat template, so v1 GPT-2 runs are unaffected.)
 #   v2  One extraction path for every probe residual, one prompt format for
-#       every forward pass, single BOS. Adds an optional random-direction
-#       control row.
+#       every forward pass, single BOS, and a fixed date in the chat template
+#       (research.CHAT_TEMPLATE_DATE) so prompts do not vary with the clock.
+#       Adds an optional random-direction control row.
 # -----------------------------------------------------------------------------
 HARNESS_VERSION = 2
 

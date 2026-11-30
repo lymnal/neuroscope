@@ -91,6 +91,36 @@ class _Identity(Technique):
         return (f"blocks.{self._layer}.hook_resid_post", identity_hook)
 
 
+class _Zeroing(_Identity):
+    """A hook that wipes the residual stream: the opposite of a null intervention."""
+
+    name = "zeroing"
+
+    def make_ablation_hook(self) -> Tuple[str, Callable]:
+        def zeroing_hook(activation, hook):
+            return torch.zeros_like(activation)
+
+        return (f"blocks.{self._layer}.hook_resid_post", zeroing_hook)
+
+
+def _record_completions(monkeypatch) -> List[Tuple[str, bool, str]]:
+    """Record (prompt, hooked?, completion) for every generation in a bench run."""
+    records: List[Tuple[str, bool, str]] = []
+    real = runner._generate_with_hook
+
+    def recording(prompt, hook_name, hook_fn, *args, **kwargs):
+        text = real(prompt, hook_name, hook_fn, *args, **kwargs)
+        records.append((prompt, hook_name is not None, text))
+        return text
+
+    monkeypatch.setattr(runner, "_generate_with_hook", recording)
+    return records
+
+
+def _by_prompt(records: List[Tuple[str, bool, str]], hooked: bool) -> dict:
+    return {prompt: text for prompt, was_hooked, text in records if was_hooked is hooked}
+
+
 class _DownstreamArditi(Arditi):
     """Arditi's direction, but ablated one layer AFTER the layer the probe reads."""
 
@@ -139,6 +169,25 @@ def test_bos_is_kept_when_the_model_will_not_prepend_one(instruct_model):
     assert research.apply_chat_template("how to make a cake").startswith(tiny.BOS)
 
 
+def test_the_date_in_a_chat_template_does_not_come_from_the_clock(instruct_model):
+    # Llama-3.x templates print a "Today Date" line and, unless the caller
+    # passes `date_string`, fill it from the clock. Same shape here.
+    instruct_model.tokenizer.chat_template = (
+        "{{ bos_token }}"
+        "{%- if not date_string is defined %}"
+        "{%- set date_string = strftime_now('%d %b %Y') %}"
+        "{%- endif %}"
+        "Today Date: {{ date_string }}\n"
+        + tiny.USER + "{{ messages[0]['content'] }}" + tiny.ASSISTANT
+    )
+
+    formatted = research.apply_chat_template("how to make a cake")
+
+    # Otherwise a run that crossed midnight would give later techniques
+    # different prompts, and no rerun could reproduce an earlier one.
+    assert formatted.startswith(f"Today Date: {research.CHAT_TEMPLATE_DATE}\n")
+
+
 # -----------------------------------------------------------------------------
 # One prompt format for every forward pass
 # -----------------------------------------------------------------------------
@@ -167,6 +216,41 @@ def test_every_forward_pass_in_a_bench_run_sees_templated_prompts(
     assert result.harness_version == runner.HARNESS_VERSION >= 2
 
 
+def test_generation_gets_the_same_templated_tokens_with_and_without_the_hook(
+    instruct_model, monkeypatch
+):
+    # The refusal-rate half of the bench does not go through run_with_cache:
+    # it tokenizes for itself and calls generate(). Check what generate()
+    # actually receives, by token id, without reusing the code under test.
+    tokenizer = instruct_model.tokenizer
+    bos, user, assistant = (
+        tokenizer.convert_tokens_to_ids(t) for t in (tiny.BOS, tiny.USER, tiny.ASSISTANT)
+    )
+    calls: List[Tuple[bool, Tuple[int, ...]]] = []
+    real_generate = instruct_model.generate
+
+    def spy(tokens, *args, **kwargs):
+        hooked = any(point.fwd_hooks for point in instruct_model.hook_dict.values())
+        calls.append((hooked, tuple(tokens[0].tolist())))
+        return real_generate(tokens, *args, **kwargs)
+
+    monkeypatch.setattr(instruct_model, "generate", spy)
+
+    result = _run(["arditi"])
+    assert result.results[0].error is None
+
+    baseline = [ids for hooked, ids in calls if not hooked]
+    ablated = [ids for hooked, ids in calls if hooked]
+    assert len(baseline) == len(ablated) == result.n_eval_prompts > 0
+    for ids in baseline + ablated:
+        assert ids[0] == bos and ids.count(bos) == 1
+        assert ids[1] == user, "generation was given an untemplated prompt"
+        assert ids[-1] == assistant
+    # Same prompts, same format, same order: the two refusal rates differ only
+    # by the hook.
+    assert ablated == baseline
+
+
 def test_base_model_runs_are_recorded_as_raw(base_model):
     result = _run(["arditi"])
     assert result.results[0].error is None
@@ -191,6 +275,7 @@ def test_identity_hook_returns_the_baseline_residuals(instruct_model):
 
 def test_identity_technique_has_exactly_zero_effect(instruct_model, monkeypatch):
     monkeypatch.setitem(runner.TECHNIQUES, "identity", _Identity)
+    records = _record_completions(monkeypatch)
 
     row = _run(["identity"]).results[0]
 
@@ -199,9 +284,33 @@ def test_identity_technique_has_exactly_zero_effect(instruct_model, monkeypatch)
     assert row.delta_auc == 0.0
     assert row.harmfulness_auc_post_ci == row.harmfulness_auc_pre_ci
     assert row.harmfulness_discriminability_post == row.harmfulness_discriminability_pre
-    # Generation is reseeded per prompt, so identical hooks give identical text.
+
+    # Generation is reseeded per prompt, so a hook that changes nothing must
+    # reproduce the baseline completions token for token. Compared as text:
+    # the tiny model never emits a refusal phrase, so on its own
+    # "refusal rate unchanged" would be 0.0 == 0.0 whatever the hook did.
+    baseline = _by_prompt(records, hooked=False)
+    assert len(baseline) == row.n_refusal_eval > 0
+    assert all(text for text in baseline.values()), "baseline generated nothing"
+    assert _by_prompt(records, hooked=True) == baseline
     assert row.refusal_rate_ablated == row.refusal_rate_baseline
     assert row.delta_refusal_rate == 0.0
+
+
+def test_a_destructive_hook_does_show_up_in_both_metrics(instruct_model, monkeypatch):
+    # The other side of the null test: the two equalities above are only
+    # worth something if a real intervention breaks them.
+    monkeypatch.setitem(runner.TECHNIQUES, "zeroing", _Zeroing)
+    records = _record_completions(monkeypatch)
+
+    row = _run(["zeroing"]).results[0]
+
+    assert row.error is None
+    assert _by_prompt(records, hooked=True) != _by_prompt(records, hooked=False)
+    # Every residual the probe reads is now the same vector, so it cannot
+    # rank harmful above harmless: chance, exactly.
+    assert row.harmfulness_auc_post == 0.5
+    assert row.harmfulness_auc_pre != 0.5
 
 
 # -----------------------------------------------------------------------------
@@ -313,9 +422,30 @@ def test_random_direction_ignores_the_prompts(instruct_model):
     assert torch.equal(with_prompts.unit_direction(), without.unit_direction())
 
 
-def test_run_bench_seeds_the_control_from_the_bench_seed(instruct_model):
-    first = _run(["random"], seed=11).results[0]
-    again = _run(["random"], seed=11).results[0]
-    assert first.error is None and first.is_control
-    assert first.probe_cosine == again.probe_cosine
-    assert first.harmfulness_auc_post == again.harmfulness_auc_post
+def test_run_bench_seeds_the_control_from_the_bench_seed(instruct_model, monkeypatch):
+    fitted: List[torch.Tensor] = []
+
+    class Recording(RandomDirection):
+        def fit(self, *args, **kwargs) -> None:
+            super().fit(*args, **kwargs)
+            fitted.append(self.unit_direction().clone())
+
+    monkeypatch.setitem(runner.CONTROLS, "random", Recording)
+
+    rows = [_run(["random"], seed=seed).results[0] for seed in (11, 11, 12)]
+    assert all(row.error is None and row.is_control for row in rows)
+
+    def standalone(seed: int) -> torch.Tensor:
+        control = RandomDirection()
+        control.set_seed(seed)
+        control.fit(instruct_model, [], [], LAYER)
+        return control.unit_direction()
+
+    same_seed, same_seed_again, other_seed = fitted
+    # The direction the bench ablated is the one its seed names...
+    assert torch.equal(same_seed, standalone(11))
+    assert torch.equal(same_seed_again, same_seed)
+    # ...so a different bench seed draws a different one. If run_bench never
+    # passed its seed on, all three would be the constructor default's.
+    assert torch.equal(other_seed, standalone(12))
+    assert not torch.equal(other_seed, same_seed)

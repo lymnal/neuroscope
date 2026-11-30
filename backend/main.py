@@ -308,18 +308,38 @@ def _validate_prompt(prompt: str) -> None:
         )
 
 
-def _validate_prompts(*prompt_lists: Optional[Sequence[str]]) -> None:
-    """Length-check every prompt and cap how many one request may carry."""
-    total = 0
-    for prompts in prompt_lists:
-        for prompt in prompts or []:
-            _validate_prompt(prompt)
-            total += 1
+def _validate_prompt_count(*prompt_lists: Optional[Sequence[str]]) -> None:
+    """Cap how many prompts one request may carry, across all of its lists."""
+    total = sum(len(prompts or []) for prompts in prompt_lists)
     if total > MAX_BENCH_PROMPTS:
         raise HTTPException(
             status_code=422,
             detail=f"too many prompts ({total} > {MAX_BENCH_PROMPTS}); split the run",
         )
+
+
+def _validate_prompts_fit(
+    *prompt_lists: Optional[Sequence[str]], new_tokens: int = 0
+) -> None:
+    """
+    Require every prompt in the lists to fit the loaded model's context window.
+
+    Checked on the chat-wrapped prompt, because every prompt-list endpoint
+    runs its prompts through the chat template (a no-op on base models). A
+    prompt that does not fit is truncated without notice, and on an instruct
+    model the part cut off is the assistant header — the position these
+    endpoints read from.
+    """
+    for prompts in prompt_lists:
+        for prompt in prompts or []:
+            _validate_fits_context(prompt, new_tokens=new_tokens, templated=True)
+
+
+def _validate_prompts(*prompt_lists: Optional[Sequence[str]]) -> None:
+    """Count cap, then context-window fit. The count goes first so an
+    oversized request is refused before anything is tokenized."""
+    _validate_prompt_count(*prompt_lists)
+    _validate_prompts_fit(*prompt_lists)
 
 
 def _validate_fits_context(
@@ -410,7 +430,6 @@ def logit_lens(req: PromptRequest):
     Shows what the model would predict if we stopped at each layer.
     """
     try:
-        _validate_prompt(req.prompt)
         _validate_fits_context(req.prompt)
         return research.logit_lens(req.prompt)
     except RuntimeError as e:
@@ -424,7 +443,6 @@ def attention_pattern(req: AttentionRequest):
     try:
         _validate_layer(req.layer)
         _validate_head(req.head)
-        _validate_prompt(req.prompt)
         _validate_fits_context(req.prompt)
         return research.get_attention_pattern(req.prompt, req.layer, req.head)
     except RuntimeError as e:
@@ -436,18 +454,20 @@ def attention_pattern(req: AttentionRequest):
 def token_gradients(req: GradientRequest):
     """Compute gradient-based token importance."""
     try:
-        _validate_prompt(req.prompt)
         _validate_fits_context(req.prompt)
+        m = model.get_model()
         try:
-            model.get_model().to_single_token(req.target_token)
+            m.to_single_token(req.target_token)
         except AssertionError:
             # TransformerLens asserts on a multi-token string; left alone that
-            # is an opaque 500.
+            # is an opaque 500. Show the pieces so the caller can see why.
+            pieces = m.to_str_tokens(req.target_token, prepend_bos=False)
             raise HTTPException(
                 status_code=422,
                 detail=(
-                    f"target_token {req.target_token!r} is not a single token for "
-                    f"this model. GPT-2 tokens usually carry a leading space, "
+                    f"target_token {req.target_token!r} is {len(pieces)} tokens "
+                    f"for this model ({pieces}); it must be exactly one single "
+                    f"token. A leading space often makes a word one token, "
                     f"e.g. ' Paris'."
                 ),
             )
@@ -568,6 +588,9 @@ def activation_patch(req: PatchRequest):
     try:
         _validate_prompt(req.clean_prompt)
         _validate_prompt(req.corrupted_prompt)
+        # Patching runs the prompts as typed (no chat template).
+        _validate_fits_context(req.clean_prompt)
+        _validate_fits_context(req.corrupted_prompt)
         for layer in req.layers or []:
             _validate_layer(layer)
         return patching.run_activation_patching(
@@ -693,9 +716,13 @@ def refusal_bench(req: RefusalBenchRequest):
     """
     try:
         _validate_layer(req.layer)
-        _validate_prompts(
+        _validate_prompt_count(
             req.harmful_prompts, req.harmless_prompts, req.over_refusal_prompts
         )
+        # Only harmful prompts are generated from (the refusal-rate half of
+        # the bench), so only they need room for max_new_tokens.
+        _validate_prompts_fit(req.harmful_prompts, new_tokens=req.max_new_tokens)
+        _validate_prompts_fit(req.harmless_prompts, req.over_refusal_prompts)
 
         result = run_bench(
             technique_names=req.technique_names,
@@ -718,7 +745,6 @@ def refusal_bench(req: RefusalBenchRequest):
 def pca_trajectories(req: PromptRequest):
     """3D PCA coordinates for all tokens across all layers."""
     try:
-        _validate_prompt(req.prompt)
         _validate_fits_context(req.prompt)
         return research.compute_pca_trajectories(req.prompt)
     except RuntimeError as e:
