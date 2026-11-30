@@ -29,6 +29,7 @@ import {
 } from "@/analysis/attention";
 import type { AttentionPattern } from "@/analysis/attention";
 import {
+  AnalysisCancelled,
   getLogitLens,
   getGradients,
   getHealth,
@@ -325,7 +326,7 @@ export const useAnalysisStore = create<AnalysisState>((set, get) => ({
       const result = await getLogitLens(prompt);
       set({ logitLensResult: result });
     } catch (e) {
-      set({ backendError: String(e) });
+      if (!(e instanceof AnalysisCancelled)) set({ backendError: String(e) });
     }
   },
 
@@ -335,7 +336,7 @@ export const useAnalysisStore = create<AnalysisState>((set, get) => ({
       const result = await getGradients(prompt, targetToken);
       set({ gradientResult: result });
     } catch (e) {
-      set({ backendError: String(e) });
+      if (!(e instanceof AnalysisCancelled)) set({ backendError: String(e) });
     }
   },
 
@@ -359,7 +360,7 @@ export const useAnalysisStore = create<AnalysisState>((set, get) => ({
       const result = await getSteeringVector(positive, negative, layer);
       set({ steeringVector: result, steeringLayer: layer });
     } catch (e) {
-      set({ backendError: String(e) });
+      if (!(e instanceof AnalysisCancelled)) set({ backendError: String(e) });
     }
   },
 
@@ -376,7 +377,7 @@ export const useAnalysisStore = create<AnalysisState>((set, get) => ({
       );
       set({ steeredResult: result });
     } catch (e) {
-      set({ backendError: String(e) });
+      if (!(e instanceof AnalysisCancelled)) set({ backendError: String(e) });
     }
   },
 
@@ -395,7 +396,7 @@ export const useAnalysisStore = create<AnalysisState>((set, get) => ({
       );
       set({ ablatedResult: result });
     } catch (e) {
-      set({ backendError: String(e) });
+      if (!(e instanceof AnalysisCancelled)) set({ backendError: String(e) });
     }
   },
 

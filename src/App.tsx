@@ -12,7 +12,7 @@ import SectionNav, { type NavSection } from "./components/SectionNav";
 import DefinedTerm from "./components/DefinedTerm";
 import TryThis from "./components/TryThis";
 import ErrorBoundary from "./components/ErrorBoundary";
-import { getRefusalPairs } from "./lib/api";
+import { analysisOrigin, getRefusalPairs } from "./lib/api";
 import type { TensorWithMetadata } from "./engine/types";
 
 // GitHub URL for the durable lessons; lessonHref on DefinedTerm jumps the
@@ -245,7 +245,7 @@ export default function App() {
               ? "load the model to enable inference"
               : isGenerating
                 ? "running inference"
-                : "generate & analyze"}
+                : "generate & analyze in this tab"}
           </PrimaryAction>
         </Section>
 
@@ -310,6 +310,9 @@ export default function App() {
               "this is the moment the model 'figures it out'. Lewis Smith / nostalgebraist coined this view in 2020.",
           }}
         >
+          <p className="mb-3 font-serif text-sm text-slate-400">
+            Logit lens sends your prompt to <code>{analysisOrigin()}</code>.
+          </p>
           <LogitLens prompt={prompt} />
         </Section>
 
@@ -332,6 +335,9 @@ export default function App() {
               "'Eiffel', 'city', and 'Tower' light up — the French-flavored tokens. An adversarial attack would swap them out.",
           }}
         >
+          <p className="mb-3 font-serif text-sm text-slate-400">
+            Token importance sends your prompt and target token to <code>{analysisOrigin()}</code>.
+          </p>
           <TokenImportance prompt={prompt} />
         </Section>
 
@@ -346,6 +352,9 @@ export default function App() {
               "at α = +1.5 the model talks about sunsets; at α = −1.5 it complains about traffic. Same prompt.",
           }}
         >
+          <p className="mb-3 font-serif text-sm text-slate-400">
+            Computing a vector sends the example pairs and layer. Steering and ablation send your prompt, vector and settings to <code>{analysisOrigin()}</code>.
+          </p>
           <SteeringPanel prompt={prompt} />
         </Section>
 
@@ -372,6 +381,9 @@ export default function App() {
               "where Δ refusal rate is big but Δ AUC is small, the method only suppressed speech, not understanding. 'Run bench' re-runs live against a local backend; on the free CPU deploy the heavier techniques time out.",
           }}
         >
+          <p className="mb-3 font-serif text-sm text-slate-400">
+            The displayed results are cached. A live run sends the selected prompt sets and settings to <code>{analysisOrigin()}</code>.
+          </p>
           <RefusalBenchLeaderboard
             layer={steeringLayer}
             harmfulPrompts={refusalHarmful}
@@ -499,8 +511,8 @@ function LoadGate({
             </p>
             <p className="mt-1.5 font-serif text-sm italic leading-relaxed text-slate-400">
               A one-time ~500 MB download, cached by the browser afterwards.
-              Usually 30&nbsp;s–2&nbsp;min. Nothing you type is sent anywhere:
-              inference runs on your own hardware via WebGPU.
+              Usually 30&nbsp;s–2&nbsp;min. Generation and attention in §I–III process
+              your prompt on this device via WebGPU.
             </p>
             {/* The download gates §I–III only. Without saying so, a first-time
                 reader meets a 500 MB wall in front of a page whose headline

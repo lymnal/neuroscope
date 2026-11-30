@@ -48,6 +48,12 @@ jobs:
       - name: Unit tests
         run: npm run test -- --run
 
+      - name: Verify prompt disclosure in Chromium
+        if: matrix.node == '22'
+        run: |
+          npx playwright-core install --with-deps chromium-headless-shell
+          npm run test:privacy
+
       - name: Production build
         run: npx vite build
 
