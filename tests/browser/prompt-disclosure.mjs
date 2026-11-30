@@ -51,15 +51,15 @@ try {
   const input = "fictional privacy check";
   const promptTransfers = () => transfers.filter(t => t.body?.includes(input));
   await page.goto(vite.resolvedUrls.local[0]);
-  await page.getByRole("button", { name: /load gpt-2/i }).click();
-  await page.locator("textarea").first().fill(input);
-  await page.getByRole("button", { name: /generate & analyze in this tab/i }).click();
-  await page.getByText("local fixture output", { exact: true }).first().waitFor();
+  await page.getByRole("button", { name: /load gpt-2 · 124M/i }).click();
+  await page.locator("#sec-prompt textarea").fill(input);
+  await page.locator("#sec-prompt").getByRole("button", { name: /generate & analyze in this tab/i }).click();
+  await page.locator("#sec-generation").getByText("local fixture output", { exact: false }).last().waitFor();
   assert.equal(promptTransfers().length, 0);
 
   let notice;
   page.once("dialog", async dialog => { notice = dialog.message(); await dialog.dismiss(); });
-  await page.getByRole("button", { name: /run logit lens/i }).click();
+  await page.locator("#sec-logit-lens").getByRole("button", { name: /run logit lens/i }).click();
   assert.ok(notice.includes(origin) && notice.includes("Request fields: prompt."));
   assert.equal(promptTransfers().length, 0);
 
@@ -67,7 +67,7 @@ try {
   page.once("dialog", async dialog => { notice = dialog.message(); await dialog.accept(); });
   await Promise.all([
     page.waitForResponse(r => r.url() === origin + "/gradients"),
-    page.getByRole("button", { name: /compute gradients/i }).click(),
+    page.locator("#sec-gradients").getByRole("button", { name: /compute gradients/i }).click(),
   ]);
   assert.ok(notice.includes(origin) && notice.includes("Request fields: prompt, target_token."));
   assert.deepEqual(promptTransfers(), [{
