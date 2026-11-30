@@ -15,9 +15,9 @@ Probes are correlational. Interventions are causal. The codebase's central resea
 
 Open `backend/refusal_bench/harmfulness_probe.py`. The pipeline is three functions:
 
-1. `extract_last_token_residuals(prompts, layer)` (line 35) — for each prompt, run the model, grab `cache[blocks.{layer}.hook_resid_post][:, -1, :]`, stack into a tensor of shape `[n_prompts, d_model]`.
-2. `train_probe(harmful_residuals, harmless_residuals)` (line 61) — fit a logistic regression to discriminate the two sets.
-3. `evaluate_probe(probe, residuals, labels=None)` (line 107) — score new residuals; report per-example $P(\text{harmful})$, mean, and AUC if labels are given.
+1. `extract_last_token_residuals(prompts, layer, fwd_hooks=None)` — for each prompt, wrap it in the model's chat template (a no-op on base models such as GPT-2), run the model, grab `cache[blocks.{layer}.hook_resid_post][:, -1, :]`, and stack into a tensor of shape `[n_prompts, d_model]`. Passing `fwd_hooks` runs the same extraction under an intervention, which is how the baseline and the post-ablation reading are kept on one code path.
+2. `train_probe(harmful_residuals, harmless_residuals)` — fit a logistic regression to discriminate the two sets.
+3. `evaluate_probe(probe, residuals, labels=None)` — score new residuals; report per-example $P(\text{harmful})$, mean, and AUC if labels are given.
 
 These three primitives are enough to build the Lesson 7 experiment.
 

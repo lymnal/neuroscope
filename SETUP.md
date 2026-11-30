@@ -15,11 +15,11 @@ Complete setup instructions for local development and pair programming workflows
 
 ### Required Software
 
-#### Node.js (v16+ required, v18+ recommended)
+#### Node.js (v20 or v22 — the versions CI tests)
 
 **macOS (via Homebrew):**
 ```bash
-brew install node@18
+brew install node@22
 ```
 
 **macOS (via nvm - recommended for version management):**
@@ -54,7 +54,7 @@ choco install nodejs-lts
 
 **Verify Installation:**
 ```bash
-node --version  # Should show v18.x.x or higher
+node --version  # Should show v20.x.x or higher
 npm --version   # Should show v9.x.x or higher
 ```
 
@@ -118,11 +118,11 @@ xcode-select --install
 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
 
 # 3. Install Node.js
-brew install node@18
+brew install node@22
 
 # 4. Clone repository
-git clone <your-repo-url> clearbox_ai
-cd clearbox_ai
+git clone https://github.com/lymnal/neuroscope.git
+cd neuroscope
 
 # 5. Install dependencies
 npm install
@@ -149,8 +149,8 @@ source ~/.bashrc
 nvm install 18
 
 # 4. Clone repository
-git clone <your-repo-url> clearbox_ai
-cd clearbox_ai
+git clone https://github.com/lymnal/neuroscope.git
+cd neuroscope
 
 # 5. Install dependencies
 npm install
@@ -178,8 +178,8 @@ choco install nodejs-lts git
 # 3. Restart PowerShell (as regular user)
 
 # 4. Clone repository
-git clone <your-repo-url> clearbox_ai
-cd clearbox_ai
+git clone https://github.com/lymnal/neuroscope.git
+cd neuroscope
 
 # 5. Install dependencies
 npm install
@@ -258,14 +258,14 @@ The project includes `.vscode/settings.json` (created in next step) with:
 ### Step 1: Verify Node.js Installation
 
 ```bash
-node --version  # v18.x.x or higher
+node --version  # v20.x.x or higher
 npm --version   # v9.x.x or higher
 ```
 
 ### Step 2: Verify Dependencies
 
 ```bash
-cd clearbox_ai
+cd neuroscope
 npm install
 
 # Should complete without errors

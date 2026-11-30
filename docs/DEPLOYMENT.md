@@ -1,28 +1,35 @@
 # Deployment Guide
 
-> Goal: NeuroScope live at a public URL a reviewer can click, in an afternoon, at zero cost.
-> Split: **HuggingFace Spaces** (backend, free CPU) + **Vercel** (frontend, free).
+> NeuroScope is live: frontend on **Netlify**, backend on a free
+> **HuggingFace Space**. This guide records how each half is deployed and how
+> to rebuild either from scratch.
 
-**Read this first — what is already done.** This table is the source of truth;
-§1 below is stale in one important respect and is kept only as reference for
-rebuilding the Space from scratch. **The backend is live.** The Space exists, is
-`RUNNING` on `cpu-basic`, and serves all 14 routes at
-`https://lymnal-neuroscope-api.hf.space` (verify: `GET /` → `{"status":"ok"}`).
+| Half | URL | How it updates |
+|---|---|---|
+| Frontend | <https://neuroscope-interp.netlify.app> | Automatically. `.github/workflows/deploy.yml` builds and uploads to Netlify after CI passes on a push to `main`. |
+| Backend | <https://lymnal-neuroscope-api.hf.space> (Space `lymnal/neuroscope-api`, Docker SDK, `cpu-basic`) | **By hand.** Push the contents of `backend/` to the Space's git repo (§1b). Nothing redeploys it when `main` changes. |
+
+Because the two halves update differently, the deployed frontend is often newer
+than the deployed backend. Frontend code must keep working against an older
+backend: treat every response field added after the last Space push as
+optional.
 
 | Thing | State | Where |
 |---|---|---|
 | Backend Dockerfile | ✅ committed | `backend/Dockerfile` (+ `.dockerignore`) |
 | Pinned requirements | ✅ committed | `backend/requirements.txt` |
 | Configurable CORS | ✅ committed | `backend/main.py` — `ALLOWED_ORIGINS` env |
-| Model whitelist | ✅ committed | `backend/main.py` — `ALLOWED_MODELS` |
-| Frontend API base URL | ✅ committed | `src/lib/api.ts` — `VITE_API_BASE` |
-| Vercel build config | ✅ committed | `vercel.json` |
-| README rewrite | ✅ done | `README.md` |
-| **HF Space created** | ✅ **live** | `lymnal/neuroscope-api`, docker SDK, cpu-basic |
-| **`ALLOWED_ORIGINS` set on the Space** | ✅ **set to `*`** | see §1f |
-| Screenshot in README | ✅ done | `docs/assets/{hero,bench}.png` |
-| **Vercel project created** | ❌ **not done** | §2 below — needs `vercel login` |
+| Model allowlist | ✅ committed | `backend/main.py` — `SUPPORTED_MODELS`, narrowed per deploy with `NEUROSCOPE_ALLOWED_MODELS` |
+| Frontend API base URL | ✅ committed | `src/lib/api.ts` — `VITE_API_BASE`, with a public-Space fallback off localhost |
+| Netlify config | ✅ committed | `netlify.toml` (COOP/COEP headers, SPA redirect) |
+| Deploy workflow | ✅ committed | `.github/workflows/deploy.yml` |
+| HF Space | ✅ live | `lymnal/neuroscope-api` |
+| `ALLOWED_ORIGINS` on the Space | ✅ set to `*` | see §1f |
+| Netlify site | ✅ live | `neuroscope-interp.netlify.app` |
 | Loom walkthrough | ❌ not done | Ethan |
+
+`vercel.json` is left over from the original plan (Vercel) and is not used by
+the production deploy.
 
 ### §1f — CORS on the live Space
 
@@ -36,7 +43,7 @@ To tighten it to a specific frontend later:
 
 ```bash
 curl -X POST -H "Authorization: Bearer $HF_TOKEN" -H "Content-Type: application/json" \
-  -d '{"key":"ALLOWED_ORIGINS","value":"https://<your-app>.vercel.app,http://localhost:3001"}' \
+  -d '{"key":"ALLOWED_ORIGINS","value":"https://neuroscope-interp.netlify.app,http://localhost:3001"}' \
   https://huggingface.co/api/spaces/lymnal/neuroscope-api/variables
 ```
 
@@ -52,7 +59,8 @@ harmless — the frontend loads one on connect (see `checkBackend` in
   [meta-llama/Llama-3.2-1B-Instruct](https://huggingface.co/meta-llama/Llama-3.2-1B-Instruct)**
   if you want the Space to serve Llama at all. GPT-2 needs nothing.
 - An HF access token with `read` scope (Settings → Access Tokens).
-- A Vercel account linked to the GitHub account that holds this repo.
+- A Netlify account, and a personal access token for it stored as a GitHub
+  Actions secret (§2).
 
 ---
 
@@ -97,11 +105,9 @@ Space → **Settings → Variables and secrets**:
 
 | Key | Kind | Value |
 |---|---|---|
-| `ALLOWED_ORIGINS` | Variable | `https://<your-vercel-url>,http://localhost:3001` |
+| `ALLOWED_ORIGINS` | Variable | `*`, or `https://<your-frontend-url>,http://localhost:3001` |
+| `NEUROSCOPE_ALLOWED_MODELS` | Variable | `gpt2-small` — recommended on a free CPU Space (see §1e) |
 | `HF_TOKEN` | **Secret** | your HF read token — only needed for the gated Llama models |
-
-You will not know the Vercel URL until §2. Set `ALLOWED_ORIGINS` to
-`http://localhost:3001` now and come back — §2c.
 
 ### 1d. Verify
 
@@ -120,15 +126,27 @@ First call is 20–40s (download + load). Interactive docs at `/docs`.
 
 ### 1e. Known pitfalls
 
-- **Only whitelisted models load.** `ALLOWED_MODELS` in `main.py` is
-  `gpt2-small` + the two Llama-3.2 Instruct sizes. Anything else 400s by design.
+- **Only allowlisted models load.** `SUPPORTED_MODELS` in `main.py` is
+  `gpt2-small` + the two Llama-3.2 Instruct sizes; anything else is rejected
+  with a 422.
+- **Narrow the allowlist on a public deploy.** The API is unauthenticated, so
+  without a restriction any visitor can ask `/load` for Llama-3.2-3B and take
+  the Space down for everyone else while it downloads and loads. Set
+  `NEUROSCOPE_ALLOWED_MODELS=gpt2-small` (comma-separated for more). An
+  unknown name fails startup on purpose, so a typo cannot silently disable the
+  restriction. Unset, every supported model is allowed, which is the right
+  default for local work.
+- **One analysis runs at a time.** Model endpoints are serialized behind a
+  lock and run off the event loop, so the health check at `GET /` still answers
+  while a long analysis is in progress. A second analysis waits its turn.
 - **Llama on free CPU is a trap.** Llama-3.2-1B loads in ~16 GB but generation
   is minutes per prompt. The demo path is GPT-2; Llama numbers come from the
   cached bench artifact, not from live Space traffic.
 - **`/refusal-bench` will time out on the free tier.** This is why
   `backend/scripts/run_bench_local.py` exists and why the leaderboard ships a
   cached JSON. Do not advertise live re-runs on the deploy.
-- **Spaces sleep after ~30 min idle**; first request after that is ~30s.
+- **Free Spaces sleep after ~48h idle**; the first request after that takes
+  30–60s while the container starts.
 - **The model cache is inside the container** (`/app/.cache/huggingface`), so it
   re-downloads on every cold start. Fine for a portfolio demo.
 - **`TRANSFORMERS_CACHE` is deprecated** in transformers 4.x in favour of
@@ -137,26 +155,39 @@ First call is 20–40s (download + load). Interactive docs at `/docs`.
 
 ---
 
-## 2. Frontend → Vercel
+## 2. Frontend → Netlify (GitHub Actions)
 
-### 2a. Import the project
+Production deploys are done by `.github/workflows/deploy.yml`, not by Netlify's
+own git integration. It runs when the CI workflow finishes successfully for a
+push to `main` (and can be started by hand from the Actions tab), so a commit
+that fails typecheck, lint, tests or the backend image build never ships.
 
-1. https://vercel.com/new → import this GitHub repo.
-2. Framework preset: **Vite** (auto-detected; `vercel.json` also pins it).
-3. Root directory: leave blank.
-4. Environment variable:
-   ```
-   VITE_API_BASE=https://<user>-neuroscope-api.hf.space
-   ```
-   Set it for **Production, Preview, and Development** — a Preview build without
-   it silently falls back to `http://localhost:8000` and every call fails.
-5. Deploy.
+What the workflow does:
 
-> **Note on the build command.** `vercel.json` runs `vite build`, *not*
-> `npm run build` (which is `tsc && vite build`). That is deliberate — a type
-> error should not take the deploy down — but it means **Vercel does not
-> typecheck**. Typecheck is enforced only by `.github/workflows/ci.yml`. If you
-> remove that workflow, nothing checks types before they reach production.
+1. Checks out exactly the commit CI approved.
+2. `npx vite build` with `VITE_API_BASE=https://lymnal-neuroscope-api.hf.space`.
+3. Copies `netlify.toml` into `dist/` and zips it. A direct upload reads its
+   configuration from the uploaded files, so without this step the COOP/COEP
+   headers are lost and transformers.js falls back to its single-threaded
+   runtime.
+4. Uploads the zip to Netlify's deploy API and waits for the deploy to be ready.
+5. Fetches the live page and fails unless it returns 200 with both isolation
+   headers.
+
+### 2a. Rebuilding it from scratch
+
+1. Create a Netlify site (any name; the current one is `neuroscope-interp`).
+2. In the GitHub repo, add two Actions secrets to the `production`
+   environment: `NETLIFY_AUTH_TOKEN` (a Netlify personal access token) and
+   `NETLIFY_SITE_ID` (the site's API ID).
+3. If the site name changed, update the URL in `deploy.yml` (environment URL
+   and the verification step) and in the README.
+4. Push to `main`, or run the Deploy workflow by hand.
+
+> **Typecheck lives in CI only.** The deploy runs `vite build`, not
+> `npm run build` (`tsc && vite build`). Types are checked by
+> `.github/workflows/ci.yml`, and the deploy only runs after CI passes. If you
+> remove the typecheck step there, nothing checks types before production.
 
 ### 2b. Confirm the bench artifact shipped
 
@@ -164,18 +195,16 @@ The leaderboard fetches `/bench/refusal_bench_default.json` as a static asset.
 Anything in `public/` is copied verbatim into `dist/`, so:
 
 ```bash
-curl -sI https://<your-vercel-url>/bench/refusal_bench_default.json | head -1
+curl -sI https://neuroscope-interp.netlify.app/bench/refusal_bench_default.json | head -1
 ```
 
 A 404 here means the leaderboard renders empty on the live site while working
-locally — the single most likely deploy-day surprise.
+locally.
 
-### 2c. Go back and fix CORS
+### 2c. CORS
 
-Add the real Vercel URL to `ALLOWED_ORIGINS` in the Space settings and restart
-the Space. Vercel preview deploys get *per-deployment* URLs which will **not**
-match; either add the stable `*.vercel.app` production alias only, or accept
-that previews can't reach the backend.
+`ALLOWED_ORIGINS` on the Space is `*` (§1f), so a new frontend origin needs no
+backend change. If you tighten it, add the frontend's production URL.
 
 ---
 
@@ -183,7 +212,7 @@ that previews can't reach the backend.
 
 In a clean/incognito browser:
 
-1. Visit the Vercel URL — page paints, no console errors.
+1. Visit the frontend URL — page paints, no console errors.
 2. The Refusal Bench leaderboard shows rows from the cached artifact.
 3. "Load model" → GPT-2 loads (browser-side worker; ~500 MB, first load is slow).
 4. A backend-dependent panel (logit lens / attention) returns data — this is the
@@ -192,23 +221,22 @@ In a clean/incognito browser:
 
 ---
 
-## 4. Still outstanding after the deploy
+## 4. Still outstanding
 
-- **Screenshot or GIF in the README.** Reviewers skim; a wall of text without a
-  visual reads as unfinished. Capture the leaderboard + an attention view.
-- **Fill the live URLs into `docs/BLOG_POST_DRAFT.md`** — it has `{{TBD — repo URL}}`
-  and `{{TBD — Vercel URL}}` placeholders.
+- **Push the current `backend/` to the Space** when backend changes should
+  reach the public API (§1b), and set `NEUROSCOPE_ALLOWED_MODELS` there (§1c).
 - **Loom walkthrough** (3 min), linked from the README header.
 
 ---
 
 ## 5. What only Ethan can do
 
-Creating the HF account/Space, accepting the Llama license, creating the Vercel
-project, recording the Loom, and writing the blog post. Everything else —
-Dockerfile, CORS plumbing, env plumbing, README, CI — is already in the repo.
+Anything that needs his accounts: pushing to the HF Space, changing Space
+variables and secrets, accepting the Llama license, rotating the Netlify token,
+recording the Loom, and publishing the blog post.
 
 ---
 
-*Last updated: July 29, 2026 — rewritten against the actual state of the repo;
-the April 17 version described work that had since been completed.*
+*Last updated: November 30, 2026 — frontend section rewritten for Netlify (the
+July version described a Vercel deploy; production is Netlify); allowlist and
+concurrency notes added.*

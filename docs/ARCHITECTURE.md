@@ -166,7 +166,7 @@ Testing:             vitest + @testing-library/react
 ### Directory Structure
 
 ```
-clearbox_ai/
+neuroscope/
 ├── public/
 │   └── models/                    # Pre-exported ONNX files (git-lfs)
 │       ├── gpt2_part_a.onnx

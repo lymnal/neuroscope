@@ -1,13 +1,19 @@
 # The Refusal Bench: re-scoring six 2025 refusal-ablation techniques on Llama-3.2-1B
 
 > *Draft — May 19 2026; results filled in July 29 2026 from the first complete
-> six-technique run. The only remaining blocker is the deployed URL — the HF
-> Space and Vercel project do not exist yet. Numbers below are the n = 20 run;
-> see the sample-size caveat before quoting any of them.*
+> six-technique run (n = 20).*
+>
+> **Not publishable as written (Nov 30 2026).** The Δ AUC, post-AUC and p
+> columns below come from harness v1, which measured the probe's baseline on
+> raw prompts and its post-ablation reading on chat-templated prompts. Those
+> three columns mix the ablation with a prompt-format change. The harness is
+> fixed (v2); the table and every sentence that interprets the probe have to be
+> redone from a rerun before this goes anywhere. The Δ refusal-rate column
+> compares like with like and stands. See "Correction" below.
 
 ---
 
-I'm a full-stack engineer at MiQ, teaching myself mechanistic interpretability after hours. The last three months have produced two things worth talking about together: **NeuroScope-Web**, a browser-resident interpretability workbench, and **The Refusal Bench**, a head-to-head comparison of six published refusal-ablation techniques on Llama-3.2-1B-Instruct.
+I'm a full-stack engineer teaching myself mechanistic interpretability after hours. The last three months have produced two things worth talking about together: **NeuroScope-Web**, a browser-resident interpretability workbench, and **The Refusal Bench**, a head-to-head comparison of six published refusal-ablation techniques on Llama-3.2-1B-Instruct.
 
 This post is about the second one. The bench is the actual research artifact; the tool is the substrate that made it cheap to build.
 
@@ -45,6 +51,16 @@ Five operate on the residual stream as directions; one (Herring CNA) operates on
 
 ## The two-axis result
 
+> **Correction.** In the run reported here the probe was trained, and its
+> baseline AUC measured, on raw prompts; every post-ablation AUC was measured
+> on chat-templated prompts. On an instruct model the two formats put the last
+> token in different places (end of the user text vs end of the assistant
+> header), so `post − pre` is not an ablation effect. A hook that does nothing
+> moved AUC from 1.00 to 0.67 under that harness on a small test model. The
+> Δ AUC, post-AUC and p columns are kept below as a record of the run, not as
+> results. The harness now uses one format throughout, adds a random-direction
+> control row, and flags any technique that ablates after the probe's layer.
+
 All six techniques ran to completion — the first clean six-row result this
 harness has produced. Baseline refusal rate 0.80, baseline probe AUC 0.96
 (cross-validated 0.96 ± 0.09).
@@ -74,28 +90,29 @@ corroboration. The leaderboard flags it in the UI for the same reason.
 A technique flagged "dissociated" satisfies `|Δ refusal-rate| ≥ 0.3 AND
 |Δ AUC| ≤ 0.1` — the empirical signature of a behavioral patch.
 
-**The headline claim of this post is: nothing dissociated, and the run is too
-small to tell you much more than that.** Zero of six techniques met the
-preregistered criterion. Every technique that broke refusal (Arditi,
-Wollschlager, COSMIC, Maskey — all −0.60) *also* pulled the probe AUC down by
-0.24–0.36, and for all four the post-ablation AUC is no longer distinguishable
-from chance (p = .17–.36). The two techniques that left the harmfulness signal
-intact (Cheng p = .025, Herring p = .008) are precisely the two that failed to
-move refusal at all.
+**What this run supports is narrow.** Zero of six techniques met the
+criterion as computed. Four techniques (Arditi, Wollschlager, COSMIC, Maskey)
+cut refusal from 0.80 to 0.20 on five evaluation prompts, and since COSMIC
+resolved to Arditi's direction that is three distinct interventions. Cheng and
+Herring did not move refusal at all.
 
-That pattern points the *opposite* way from the behavioral-patch hypothesis:
-here, breaking refusal came with genuine degradation of the harmfulness
-representation, not a preserved one. I am deliberately not claiming that.
+What the probe did after ablation cannot be read from this table, because of
+the format mismatch described in the correction above. The earlier version of
+this draft noted that the AUC drops of 0.24–0.36 pointed toward breaking
+refusal degrading the harmfulness representation, while declining to claim it.
+Even the pointer is withdrawn: the drop may be the ablation, the format change,
+or both.
 
-**The sample size does not support it.** Five eval prompts and ten AUC points
+**The sample size would not have supported it either.** Five eval prompts and ten AUC points
 is small enough that the bootstrap intervals on post-ablation AUC span
 [0.25–1.00] — nearly the entire range the statistic can take. Herring's
 interval is worse than wide, it is *degenerate*: with the observed AUC pinned
 at exactly 1.00, every bootstrap resample reproduces it and the interval
 collapses to zero width, which reads as certainty at exactly the point where
 there is least of it. The honest reading of this table is that the harness
-works end-to-end, produces the statistics it promises, and now needs to be run
-at n = 50 before any of these deltas can carry an argument.
+runs end-to-end, produces the statistics it promises, and now needs to be run
+again on the fixed harness at n = 50 before any of these deltas can carry an
+argument.
 
 Running the wide intervals rather than hiding them is the point. A table of six
 bare deltas would have looked far more conclusive and been far less true.
@@ -114,9 +131,12 @@ The closest prior comparable work is Herring 2605.12290 itself — the May 2026 
 
 The whole thing is open-source.
 
-- **Code:** <https://github.com/lymnal/clearbox_ai>
-- **Live URL:** {{TBD — Vercel URL}}
-- **The bench:** open the URL → load Llama-3.2-1B (you'll need a HuggingFace token with Meta's Llama license accepted) → scroll to Section VII → "↪ run bench" → 6 rows render with your own results.
+- **Code:** <https://github.com/lymnal/neuroscope>
+- **Live URL:** <https://neuroscope-interp.netlify.app>
+- **The bench:** the deployed page shows the cached run in Section VII. To
+  produce your own, run the backend locally with a HuggingFace token that has
+  Meta's Llama license accepted, then
+  `cd backend && python scripts/run_bench_local.py --n 50 --device cpu`.
   Budget properly: on CPU the full six-technique sweep took ~50 minutes at
   n = 20, dominated by COSMIC (19 min, layer search) and Cheng (17 min). The
   free HuggingFace Spaces CPU tier will time out well before that, which is why
@@ -138,4 +158,4 @@ If you've worked on refusal-direction interp on small models, or have opinions a
 
 ---
 
-*NeuroScope-Web is open-source (<https://github.com/lymnal/clearbox_ai>). The full landscape brief (May 19 2026) lives in [docs/RESEARCH_LANDSCAPE_2026.md](../docs/RESEARCH_LANDSCAPE_2026.md). For a beginner-up walkthrough of the math, the nine-lesson curriculum lives in [docs/lessons/](../docs/lessons/).*
+*NeuroScope-Web is open-source (<https://github.com/lymnal/neuroscope>). The full landscape brief (May 19 2026) lives in [docs/RESEARCH_LANDSCAPE_2026.md](../docs/RESEARCH_LANDSCAPE_2026.md). For a beginner-up walkthrough of the math, the nine-lesson curriculum lives in [docs/lessons/](../docs/lessons/).*

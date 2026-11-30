@@ -50,7 +50,7 @@ The following files are ready for pair programming:
 ## Repository Structure
 
 ```
-clearbox_ai/
+neuroscope/
 ├── docs/                      # This directory
 │   ├── README.md             # This file
 │   ├── ARCHITECTURE.md       # Technical architecture

@@ -14,10 +14,21 @@ rows. **Unlike `docs/bench_partials/`, these ARE reproducible by current code
 and ARE strict JSON** (non-finite floats are mapped to `null` by
 `runner.json_safe`).
 
-## Current contents — July 29 2026
+## Current contents — July 29 2026 (harness v1)
+
+> **This run predates the harness fix.** Harness v1 trained the probe and
+> measured its baseline AUC on raw prompts, and measured every post-ablation
+> AUC on chat-templated prompts. Its `harmfulness_auc_post`, `delta_auc` and
+> post-ablation p-values therefore mix the ablation with a prompt-format
+> change and must not be cited as ablation effects. Refusal rates were
+> generated from chat-templated prompts on both sides and are comparable
+> (with a doubled start-of-sequence token on both sides, also fixed in v2).
+> The artifact has no `harness_version` field; absence means v1. The frontend
+> labels it accordingly.
 
 | Field | Value |
 |---|---|
+| Harness | **v1** (format-confounded Δ AUC) |
 | Model | `meta-llama/Llama-3.2-1B-Instruct` |
 | Layer | 8 |
 | Device / dtype | **CPU / bfloat16** |
@@ -27,12 +38,37 @@ and ARE strict JSON** (non-finite floats are mapped to `null` by
 | Max new tokens | 16 |
 | Baseline | refusal rate 0.80, probe AUC 0.96 (CV 0.96 ± 0.09) |
 
-Reproduce:
+The command that produced it was:
 
 ```bash
 cd backend && .venv/bin/python scripts/run_bench_local.py \
   --n 20 --layer 8 --max-new-tokens 16 --seed 42 --device cpu
 ```
+
+Running that command today does **not** reproduce these numbers: the script
+now runs harness v2, which differs in prompt format, in the start-of-sequence
+token, and by adding a control row. To get the v1 numbers back, check out the
+commit that produced the artifact (`6a8866f`).
+
+## The run to do next (harness v2)
+
+```bash
+cd backend && .venv/bin/python scripts/run_bench_local.py --n 50 --device cpu
+```
+
+- `--n 50` uses every pair in the dataset (38 extraction pairs and 12 eval
+  prompts per class at the 75/25 split, so 24 AUC points).
+- The default technique list is the six published techniques plus the
+  `random` control, which is appended as a seventh row marked `is_control`.
+- The public artifact is replaced only when a run covers all six techniques,
+  and it is written to a temporary file and renamed, so an interrupted run
+  cannot leave a half-written result. `--no-publish` keeps a run out of
+  `public/` entirely; `--publish` forces a partial run in.
+- The artifact records `harness_version`, `prompt_format`, `git_revision` and
+  `generated_at`.
+- After it lands, rewrite the headline callout in
+  `src/components/WelcomeDeck.tsx` from the new numbers and bump
+  `FINDING_DESCRIBES_HARNESS`; a frontend test fails until that is done.
 
 ## Why CPU and not MPS
 

@@ -50,7 +50,7 @@ Concrete, tractable, current, directly addresses a gap between Arditi 2024 and t
 
 **Template:**
 
-> I'm a full-stack engineer by trade ({{MiQ, role}}, {{N years}} of TypeScript/React/Python in production). NeuroScope started as a learning project: a browser-native toolkit pairing {{transformers.js inference / FastAPI + TransformerLens backend}} with React visualizations for GPT-2's internals.
+> I'm a full-stack engineer by trade ({{employer, role}}, {{N years}} of TypeScript/React/Python in production). NeuroScope started as a learning project: a browser-native toolkit pairing {{transformers.js inference / FastAPI + TransformerLens backend}} with React visualizations for GPT-2's internals.
 >
 > What I built: {{1–2 sentence technical summary — residual stream extraction, logit lens, attention heatmaps, steering vectors, 3D PCA trajectories, live deployed at {{URL}}}}. What I learned in the process of building it: {{1–2 sentences — the specific methodological thing that surprised you, e.g., "how much of 'interpretability' reduces to the quality of your contrastive dataset," or "the gap between activation-magnitude visualizations and actual causal claims"}}.
 >
@@ -119,7 +119,7 @@ Concrete, tractable, current, directly addresses a gap between Arditi 2024 and t
 
 ## Artifacts to link (in application, not in statement prose)
 
-- GitHub repo: `{{your-github}}/clearbox_ai` (clean README, tests passing, CI green)
+- GitHub repo: `lymnal/neuroscope` (clean README, tests passing, CI green)
 - Live demo: `{{deployed URL}}`
 - 3-minute Loom: tool walkthrough
 - Blog post (short, honest): the one finding from the 9-day sprint
