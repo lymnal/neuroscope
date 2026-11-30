@@ -35,6 +35,9 @@ jobs:
           cache: npm
 
       - run: npm ci
+        env:
+          # The frontend uses WebGPU/WASM. CPU CI does not use the native CUDA provider.
+          ONNXRUNTIME_NODE_INSTALL_CUDA: skip
 
       - name: Typecheck
         run: npx tsc --noEmit
