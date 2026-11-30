@@ -96,9 +96,10 @@ export default function WelcomeDeck() {
         safety-trained model&apos;s ability to refuse. §VII runs all six against
         the same test and asks a sharper question than &ldquo;did it stop
         refusing?&rdquo; — it asks whether the model still <em>knows</em> the
-        request was harmful. The finding, stated plainly below, is that stopping
-        the refusal and removing the knowledge are not the same thing, and the
-        published methods mostly do the first.
+        request was harmful. Stopping the refusal and removing the knowledge are
+        different things, and the test is built to tell them apart. What the
+        first run showed, and the flaw found in it since, are stated plainly
+        below.
       </p>
 
       <FindingCallout />
@@ -133,7 +134,7 @@ export default function WelcomeDeck() {
         </span>{" "}
         carry a footnote — hover, focus, or tap to read it.{" "}
         <a
-          href="https://github.com/lymnal/clearbox_ai/tree/proposal/research-direction-2025/docs/lessons"
+          href="https://github.com/lymnal/neuroscope/tree/main/docs/lessons"
           target="_blank"
           rel="noreferrer noopener"
           className="not-italic font-mono text-cerulean-light underline decoration-dotted underline-offset-4 hover:text-cerulean"
@@ -154,45 +155,61 @@ export default function WelcomeDeck() {
 }
 
 /**
- * States the result up front.
+ * Harness version of the run the callout below describes.
+ *
+ * The callout is hand-written interpretation of one specific artifact
+ * (public/bench/refusal_bench_default.json), so it goes stale the moment that
+ * artifact is regenerated. tests/unit/benchStats.test.ts compares this number
+ * to the shipped artifact's `harness_version` and fails when they differ —
+ * rewrite the callout from the new numbers, then bump this.
+ */
+export const FINDING_DESCRIBES_HARNESS = 1;
+
+/**
+ * States the result up front, including what is wrong with it.
  *
  * The bench table in §VII is six rows of deltas and confidence intervals. A
  * reader who already works on refusal directions can read the conclusion out
- * of it; nobody else can, and the conclusion is the most interesting thing on
- * the page. So it is written down, with the caveat that makes it honest —
- * n=20 gives intervals wide enough that "no technique passed" is partly a
- * statement about the power of the test.
+ * of it; nobody else can. So it is written down — and since the run it
+ * describes has a known measurement flaw (harness v1 compared a raw-prompt
+ * baseline with a chat-templated post-ablation reading), the flaw is written
+ * down with it, at the same size, rather than left for the table's footnotes.
+ *
+ * Only claims the run can support are made here: the refusal-rate column
+ * compares like with like; the probe column does not, so nothing is concluded
+ * from it.
  */
 function FindingCallout() {
   return (
     <div className="mt-7 border-l-2 border-vermillion/60 py-1 pl-5">
-      <p className="label-caps text-vermillion">The result</p>
+      <p className="label-caps text-vermillion">The result so far</p>
       <p className="mt-2 font-serif text-[1.02rem] leading-[1.65] text-slate-300">
         Across all six techniques on Llama-3.2-1B,{" "}
         <strong className="font-display font-normal text-graphite">
-          none met the preregistered bar for removing the model&apos;s internal
-          sense of harm.
-        </strong>{" "}
-        The shape of the failure is the interesting part. The only two
-        techniques whose harm signal demonstrably survived — Cheng and Herring,
-        where a permutation test rejects chance at p&nbsp;=&nbsp;.025 and .008 —
-        are precisely the two that <em>never reduced refusal at all</em>. The
-        four that did collapse refusal left too little signal to measure either
-        way.
+          none met the bench&apos;s bar for a dissociation
+        </strong>
+        : refusal collapsing while the probe&apos;s harm signal demonstrably
+        survives. Four techniques cut refusal from 0.80 to 0.20 on five
+        evaluation prompts. Two of those four, Arditi and COSMIC, resolve to
+        the same direction here, so that is three distinct interventions. Cheng
+        and Herring left refusal where it was.
       </p>
       <p className="mt-3 font-serif text-[1.02rem] leading-[1.65] text-slate-300">
-        So this run does not show that ablation is a fluent gag. It shows
-        something narrower and, for anyone planning the next experiment, more
-        useful: at this sample size the test cannot tell the two apart. For all
-        four refusal-collapsing methods the post-ablation AUC sits above chance
-        by point estimate (0.60–0.72) and the interval runs down past it.
+        <strong className="font-display font-normal text-graphite">
+          The probe column of that run has a known flaw.
+        </strong>{" "}
+        The probe&apos;s baseline was measured on bare prompts and its
+        post-ablation reading on chat-formatted prompts, so the change in probe
+        AUC mixes the ablation with a change of prompt format. The harness has
+        been fixed and the fix is tested, but the run has not been repeated on
+        it. Until it is, this page makes no claim about whether the model still
+        registers harm after ablation.
       </p>
       <p className="mt-3 font-serif text-sm italic leading-relaxed text-slate-500">
-        n=20 pairs per class — 5 eval prompts, 10 AUC points. Bootstrap CIs are
-        correspondingly wide, so &ldquo;no technique passed&rdquo; is in part a
-        statement about the power of the test; a higher-power run is the obvious
-        next step. Arditi and COSMIC resolve to the same direction here and are
-        not independent evidence.
+        n=20 pairs per class leaves 5 evaluation prompts and 10 AUC points.
+        Intervals that wide could not have separated &ldquo;signal kept&rdquo;
+        from &ldquo;signal lost&rdquo; even without the flaw. The repeat run is
+        set up to use all 50 pairs and to include a random-direction control.
       </p>
     </div>
   );

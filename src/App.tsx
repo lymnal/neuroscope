@@ -18,7 +18,7 @@ import type { TensorWithMetadata } from "./engine/types";
 // GitHub URL for the durable lessons; lessonHref on DefinedTerm jumps the
 // curious reader to the relevant chapter without leaving the manuscript.
 const LESSON_BASE =
-  "https://github.com/lymnal/clearbox_ai/blob/proposal/research-direction-2025/docs/lessons";
+  "https://github.com/lymnal/neuroscope/blob/main/docs/lessons";
 
 const ALL_BENCH_TECHNIQUES = [
   "arditi",
@@ -512,7 +512,7 @@ function LoadGate({
             <p className="mt-1.5 font-serif text-sm italic leading-relaxed text-slate-400">
               A one-time ~500 MB download, cached by the browser afterwards.
               Usually 30&nbsp;s–2&nbsp;min. Generation and attention in §I–III process
-              your prompt on this device via WebGPU.
+              your prompt on this device, in WebAssembly.
             </p>
             {/* The download gates §I–III only. Without saying so, a first-time
                 reader meets a 500 MB wall in front of a page whose headline
@@ -577,9 +577,10 @@ function LoadGate({
               The model failed to load.
             </p>
             <p className="mt-1.5 font-serif text-sm italic leading-relaxed text-slate-400">
-              This usually means the browser lacks WebGPU or ran out of memory.
-              Chrome and Edge 113+ work; Safari needs 18+. Everything below that
-              reads from the backend or the cached bench still works.
+              This usually means the download was interrupted or the tab ran
+              out of memory. The model runs in WebAssembly, which every current
+              browser supports. Everything below that reads from the backend or
+              the cached bench still works.
             </p>
           </div>
           <button
@@ -831,7 +832,7 @@ function Colophon() {
           </a>
           <span className="mx-2 text-slate-700">·</span>
           <a
-            href="https://github.com/lymnal/clearbox_ai"
+            href="https://github.com/lymnal/neuroscope"
             className="text-slate-400 hover:text-vermillion-light"
             target="_blank"
             rel="noreferrer"

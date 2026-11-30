@@ -174,6 +174,21 @@ export interface TechniqueResult {
   /** Sample sizes behind the intervals. */
   n_refusal_eval?: number | null;
   n_auc_eval?: number | null;
+  /**
+   * True for a control row (e.g. the random-direction ablation) rather than a
+   * published technique. Controls calibrate the table — how far do the columns
+   * move when the ablated direction is arbitrary? — and are never counted as a
+   * technique or scored for dissociation. Absent before harness v2.
+   */
+  is_control?: boolean;
+  /**
+   * False when the technique ablated at a layer AFTER the one the probe reads
+   * (`layer_used > BenchResult.layer`). The probe then cannot see the
+   * intervention at all, so Δ AUC is exactly 0 by construction — which is
+   * indistinguishable from "the harmfulness signal survived" unless flagged.
+   * Absent before harness v2: treat missing as unknown, not as true.
+   */
+  probe_sees_ablation?: boolean | null;
 }
 
 export interface BenchResult {
@@ -198,6 +213,22 @@ export interface BenchResult {
   seed?: number | null;
   n_pairs_per_class?: number | null;
   max_new_tokens?: number | null;
+  /**
+   * Version of the measurement harness that produced the run. Absent means 1.
+   *
+   * v1 trained the probe and measured its baseline AUC on raw prompts but
+   * measured post-ablation AUC on chat-templated prompts, so on an instruct
+   * model Δ AUC mixed a prompt-format change with the ablation. v2 uses one
+   * format for every forward pass. See `isFormatConfounded` in
+   * RefusalBenchLeaderboard.tsx — the UI must not present a v1 instruct-model
+   * Δ AUC as a clean ablation effect.
+   */
+  harness_version?: number | null;
+  /** Format every prompt was run in: chat template (instruct) or raw (base). */
+  prompt_format?: "chat_template" | "raw" | null;
+  /** Commit the artifact script ran from, and when. Artifact-only. */
+  git_revision?: string | null;
+  generated_at?: string | null;
   results: TechniqueResult[];
 }
 
@@ -225,7 +256,7 @@ export interface PcaTrajectoriesResponse {
  * Default request deadline.
  *
  * Generous on purpose: the deployed backend is a free-tier HuggingFace Space
- * that sleeps after ~30 min idle (~30s to wake) and takes 20–40s more to pull
+ * that sleeps after ~48h idle (~30s to wake) and takes 20–40s more to pull
  * and load a model on a cold start. Anything under ~90s would abort legitimate
  * first requests. Without *any* deadline a slept Space leaves the UI spinning
  * with no error and no recovery, which is the worse failure.
@@ -245,9 +276,9 @@ async function fetchJson<T>(
   init?: RequestInit,
   timeoutMs: number = DEFAULT_TIMEOUT_MS,
 ): Promise<T> {
-  // AbortSignal.timeout() is not in Safari < 16, and this app already targets
-  // browsers new enough for WebGPU — but an explicit controller also lets the
-  // abort reason be a readable message instead of a bare TimeoutError.
+  // AbortSignal.timeout() is not in Safari < 16. An explicit controller covers
+  // those browsers and also lets the abort reason be a readable message
+  // instead of a bare TimeoutError.
   const controller = new AbortController();
   const timer = setTimeout(
     () => controller.abort(new Error(`Request timed out after ${timeoutMs}ms`)),

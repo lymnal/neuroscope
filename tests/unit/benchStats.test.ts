@@ -13,13 +13,19 @@
  * reading of those numbers.
  */
 
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, it, expect } from "vitest";
 import {
   AUC_THRESHOLD,
   CHANCE_AUC,
+  FORMAT_CONSISTENT_HARNESS,
   REFUSAL_THRESHOLD,
   SIGNIFICANCE_ALPHA,
   chanceDiscriminability,
+  isFormatConfounded,
+  probeIsBlind,
+  techniqueRows,
   formatCI,
   formatDelta,
   formatP,
@@ -31,7 +37,8 @@ import {
   isDissociation,
   signalSurvived,
 } from "@/components/RefusalBenchLeaderboard";
-import type { TechniqueResult } from "@/lib/api";
+import { FINDING_DESCRIBES_HARNESS } from "@/components/WelcomeDeck";
+import type { BenchResult, TechniqueResult } from "@/lib/api";
 
 /** A complete, error-free row; override just the fields under test. */
 function row(overrides: Partial<TechniqueResult> = {}): TechniqueResult {
@@ -513,5 +520,136 @@ describe("chanceDiscriminability", () => {
     expect(chanceDiscriminability(undefined)).toBeNull();
     expect(chanceDiscriminability(3)).toBeNull();
     expect(chanceDiscriminability(NaN)).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Harness version, controls, and probes that cannot see the ablation
+// ---------------------------------------------------------------------------
+
+describe("isFormatConfounded", () => {
+  const llama = "meta-llama/Llama-3.2-1B-Instruct";
+
+  it("flags an instruct-model run with no harness version (that is v1)", () => {
+    // The field did not exist before v2, so absence is the v1 signature.
+    expect(isFormatConfounded({ model_name: llama })).toBe(true);
+    expect(isFormatConfounded({ model_name: llama, harness_version: null })).toBe(
+      true,
+    );
+    expect(isFormatConfounded({ model_name: llama, harness_version: 1 })).toBe(
+      true,
+    );
+  });
+
+  it("clears a run from the format-consistent harness", () => {
+    expect(
+      isFormatConfounded({
+        model_name: llama,
+        harness_version: FORMAT_CONSISTENT_HARNESS,
+      }),
+    ).toBe(false);
+    expect(isFormatConfounded({ model_name: llama, harness_version: 3 })).toBe(
+      false,
+    );
+  });
+
+  it("never flags a base model, whatever the version", () => {
+    // The chat template is a no-op on a base model, so v1 was consistent
+    // there. The deployed backend serves GPT-2 and may lag this frontend: its
+    // live results must not be branded as flawed.
+    expect(isFormatConfounded({ model_name: "gpt2-small" })).toBe(false);
+    expect(
+      isFormatConfounded({ model_name: "gpt2-small", harness_version: 1 }),
+    ).toBe(false);
+  });
+
+  it("matches the instruct marker case-insensitively", () => {
+    expect(isFormatConfounded({ model_name: "some-org/model-INSTRUCT" })).toBe(
+      true,
+    );
+  });
+});
+
+describe("the artifact the site ships", () => {
+  const shipped = JSON.parse(
+    readFileSync(
+      resolve(process.cwd(), "public/bench/refusal_bench_default.json"),
+      "utf8",
+    ),
+  ) as BenchResult;
+
+  it("is either labelled as confounded or comes from the fixed harness", () => {
+    // This is the guard on the headline result. If the artifact is ever
+    // regenerated on harness v2 the banner disappears on its own; until then
+    // the page must not present its Δ AUC as a clean ablation effect.
+    const version = shipped.harness_version ?? 1;
+    expect(isFormatConfounded(shipped)).toBe(
+      version < FORMAT_CONSISTENT_HARNESS,
+    );
+  });
+
+  it("is the run the headline callout describes", () => {
+    // WelcomeDeck's FindingCallout is hand-written interpretation of this one
+    // artifact. If this fails, the artifact was regenerated: rewrite the
+    // callout from the new numbers, then bump FINDING_DESCRIBES_HARNESS.
+    expect(shipped.harness_version ?? 1).toBe(FINDING_DESCRIBES_HARNESS);
+  });
+
+  it("reports only published techniques in the technique count", () => {
+    const names = techniqueRows(shipped.results).map((r) => r.name);
+    expect(names).toHaveLength(6);
+    expect(names.some((n) => /control/i.test(n))).toBe(false);
+  });
+});
+
+describe("techniqueRows", () => {
+  it("drops control rows and keeps everything else in order", () => {
+    const rows = [
+      row({ name: "Arditi (single direction)" }),
+      row({ name: "Random direction (control)", is_control: true }),
+      row({ name: "COSMIC" }),
+    ];
+    expect(techniqueRows(rows).map((r) => r.name)).toEqual([
+      "Arditi (single direction)",
+      "COSMIC",
+    ]);
+  });
+
+  it("treats a missing is_control (pre-v2 artifacts) as a technique", () => {
+    expect(techniqueRows([row(), row()])).toHaveLength(2);
+  });
+});
+
+describe("probeIsBlind", () => {
+  it("is true only when the backend says the probe cannot see the ablation", () => {
+    expect(probeIsBlind(row({ probe_sees_ablation: false }))).toBe(true);
+    expect(probeIsBlind(row({ probe_sees_ablation: true }))).toBe(false);
+  });
+
+  it("stays agnostic when the field is absent or null", () => {
+    // Pre-v2 artifacts carry no such field. Unknown is not the same as blind.
+    expect(probeIsBlind(row())).toBe(false);
+    expect(probeIsBlind(row({ probe_sees_ablation: null }))).toBe(false);
+  });
+});
+
+describe("isDissociation refuses verdicts the data cannot support", () => {
+  // Numbers that satisfy the criterion on their face.
+  const onItsFace = { delta_refusal_rate: -0.6, delta_auc: 0 };
+
+  it("sanity: these numbers do meet the criterion for an ordinary row", () => {
+    expect(isDissociation(row(onItsFace))).toBe(true);
+  });
+
+  it("never calls a control row a dissociation", () => {
+    expect(isDissociation(row({ ...onItsFace, is_control: true }))).toBe(false);
+  });
+
+  it("never calls it a dissociation when the probe could not see the ablation", () => {
+    // Δ AUC is exactly 0 here by construction: the hook runs at a layer after
+    // the one the probe reads. "Signal preserved" would be manufactured.
+    expect(
+      isDissociation(row({ ...onItsFace, probe_sees_ablation: false })),
+    ).toBe(false);
   });
 });

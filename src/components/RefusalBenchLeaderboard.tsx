@@ -39,8 +39,57 @@ export function deltaDiscriminability(row: TechniqueResult): number | null {
   return post - pre;
 }
 
+/**
+ * First harness version whose Δ AUC compares like with like. See
+ * `HARNESS_VERSION` in backend/refusal_bench/runner.py.
+ */
+export const FORMAT_CONSISTENT_HARNESS = 2;
+
+/**
+ * True when a run's Δ AUC cannot be read as an ablation effect because the two
+ * sides of the subtraction saw different prompt formats.
+ *
+ * Harness v1 trained the probe, and measured its baseline AUC, on raw prompts;
+ * every post-ablation AUC came from chat-templated prompts. On an instruct
+ * model those put the "last token" in different places (end of the user text
+ * vs end of the assistant header), so `post − pre` measured the format change
+ * plus the ablation with no way to separate them. On the tiny model the
+ * backend regression test uses, a no-op hook moved AUC by −0.33 under v1.
+ *
+ * Base models are exempt: the chat template is a no-op there, so v1 was
+ * already consistent. That matters in practice — the deployed backend serves
+ * GPT-2 and may lag this frontend, and its live results must not be flagged.
+ *
+ * A missing `harness_version` means v1: the field did not exist before v2.
+ */
+export function isFormatConfounded(
+  result: Pick<BenchResult, "model_name" | "harness_version">,
+): boolean {
+  const version = result.harness_version ?? 1;
+  if (version >= FORMAT_CONSISTENT_HARNESS) return false;
+  return /instruct/i.test(result.model_name ?? "");
+}
+
+/**
+ * True when the technique ablated downstream of the layer the probe reads, so
+ * the probe never sees the intervention and Δ AUC is 0 by construction.
+ * Unknown (field absent, pre-v2 artifacts) is not treated as blind.
+ */
+export function probeIsBlind(row: TechniqueResult): boolean {
+  return row.probe_sees_ablation === false;
+}
+
+/** Rows that are published techniques, i.e. everything except controls. */
+export function techniqueRows(rows: TechniqueResult[]): TechniqueResult[] {
+  return rows.filter((r) => !r.is_control);
+}
+
 export function isDissociation(row: TechniqueResult): boolean {
   if (row.error) return false;
+  // A control is a calibration row, not a method under test.
+  if (row.is_control) return false;
+  // "Signal preserved" is only a finding if the probe could have seen it go.
+  if (probeIsBlind(row)) return false;
   if (Math.abs(row.delta_refusal_rate) < REFUSAL_THRESHOLD) return false;
 
   // Prefer discriminability: "signal preserved" means the probe can still tell
@@ -339,7 +388,11 @@ export default function RefusalBenchLeaderboard({
   // "TECHNIQUES 06" above a single row — precisely the six-technique overclaim
   // CLAUDE.md warns against. Before a result exists the requested count is the
   // honest number ("this run will compare N"); once one loads, the rows are.
-  const techniqueCount = result ? result.results.length : techniqueNames.length;
+  // Controls are excluded: a random-direction row is not a seventh technique.
+  const techniqueCount = result
+    ? techniqueRows(result.results).length
+    : techniqueNames.length;
+  const confounded = result != null && isFormatConfounded(result);
 
   return (
     <section className="relative isolate -mx-6 -mb-6 mt-10 overflow-hidden rounded-b-xl border-t border-rule bg-ink px-6 pb-10 pt-9 sm:px-10">
@@ -416,7 +469,14 @@ export default function RefusalBenchLeaderboard({
         ) : error ? (
           <ErrorState message={error} />
         ) : result ? (
-          <LeaderboardTable result={result} revealKey={revealKey} />
+          <>
+            {confounded ? <ConfoundNotice /> : null}
+            <LeaderboardTable
+              result={result}
+              revealKey={revealKey}
+              confounded={confounded}
+            />
+          </>
         ) : (
           <EmptyState techniqueCount={techniqueNames.length} />
         )}
@@ -455,6 +515,26 @@ export default function RefusalBenchLeaderboard({
                   <Sep />
                 </>
               ) : null}
+              {/* Which harness measured the run decides whether Δ AUC means
+                  anything, so it is printed for every result, cached or live.
+                  A missing version is v1 — the field did not exist before v2. */}
+              <span
+                title={
+                  confounded
+                    ? "Harness v1: probe baseline measured on raw prompts, post-ablation on chat-templated prompts. Δ AUC is confounded by that format change."
+                    : "Harness version and the single prompt format every forward pass in the run used."
+                }
+                className={
+                  "font-display not-italic text-[0.6rem] uppercase tracking-[0.34em] " +
+                  (confounded ? "text-amber-500" : "text-slate-400")
+                }
+              >
+                harness v{result.harness_version ?? 1}
+                {result.prompt_format
+                  ? ` · ${result.prompt_format === "chat_template" ? "chat-templated" : "raw prompts"}`
+                  : ""}
+              </span>
+              <Sep />
               <span className="font-mono not-italic text-slate-300">
                 probe train AUC {result.probe_train_auc.toFixed(2)}
               </span>
@@ -617,12 +697,54 @@ function EmptyState({ techniqueCount }: { techniqueCount: number }) {
 // Table
 // ---------------------------------------------------------------------------
 
+/**
+ * Shown above the table whenever the loaded result is a harness-v1 run on an
+ * instruct model. Deliberately impossible to miss and deliberately specific:
+ * it says which column is affected, which is not, and what has not been done
+ * yet (the rerun), rather than a generic "treat with caution".
+ */
+function ConfoundNotice() {
+  return (
+    <aside
+      role="note"
+      aria-label="Known flaw in this run"
+      className="mb-8 border-l-2 border-amber-500/70 bg-amber-500/[0.06] py-3 pl-4 pr-4"
+    >
+      <p className="font-display text-[0.6rem] uppercase tracking-[0.34em] text-amber-500">
+        Known flaw in this run
+        <span className="px-2 text-amber-500/40">·</span>
+        Δ AUC is confounded
+      </p>
+      <p className="mt-2 max-w-[68ch] font-serif text-[0.85rem] leading-relaxed text-slate-300">
+        These numbers came from an earlier version of the harness. It trained
+        the probe and measured its baseline AUC on bare prompts, then measured
+        the post-ablation AUC on chat-formatted prompts. The{" "}
+        <span className="text-cerulean-light">Δ AUC</span> column therefore
+        mixes the effect of the ablation with the effect of changing the prompt
+        format, and it cannot be read as either one. The p-values beside it are
+        affected the same way: a probe trained on one format was tested on the
+        other, so a weak result may reflect the format change and not the
+        ablation.
+      </p>
+      <p className="mt-2 max-w-[68ch] font-serif text-[0.85rem] leading-relaxed text-slate-400">
+        <span className="text-vermillion-light">Δ refusal rate</span> does not
+        have this problem: both sides were generated from chat-formatted
+        prompts. The harness is fixed (a hook that does nothing now moves AUC by
+        exactly zero, and a test holds it there), but this run has not been
+        repeated on the fixed harness yet.
+      </p>
+    </aside>
+  );
+}
+
 function LeaderboardTable({
   result,
   revealKey,
+  confounded,
 }: {
   result: BenchResult;
   revealKey: number;
+  confounded: boolean;
 }) {
   // Derived here rather than passed in: the table owns the row list, so the
   // duplicate map stays in sync with exactly what it renders.
@@ -633,22 +755,40 @@ function LeaderboardTable({
       {/* Column header */}
       <div
         key={`hdr-${revealKey}`}
-        className="grid grid-cols-[minmax(0,1.6fr)_minmax(0,2.4fr)_minmax(0,2.4fr)_4rem] items-baseline gap-x-6 border-b border-rule pb-3 font-display text-[0.6rem] uppercase tracking-[0.34em] text-slate-500"
+        className="grid grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_minmax(0,1fr)] items-baseline gap-x-3 border-b border-rule pb-3 font-display text-[0.6rem] uppercase tracking-[0.2em] text-slate-500 sm:grid-cols-[minmax(0,1.6fr)_minmax(0,2.4fr)_minmax(0,2.4fr)_4rem] sm:gap-x-6 sm:tracking-[0.34em]"
         style={{
           animation: "reveal 480ms 0ms ease-out backwards",
         }}
       >
         <span>Technique</span>
         <span>Δ refusal rate</span>
-        <span>Δ AUC</span>
-        <span className="text-right">Elapsed</span>
+        <span>
+          Δ AUC
+          {confounded ? (
+            <span
+              className="pl-2 normal-case tracking-normal text-amber-500"
+              title="Confounded by a prompt-format change in this run — see the note above the table."
+            >
+              confounded
+            </span>
+          ) : null}
+        </span>
+        {/* Elapsed is dropped below the sm breakpoint: at phone width the
+            fourth column left the technique name about 48px. */}
+        <span className="hidden text-right sm:block">Elapsed</span>
       </div>
 
       {/* Rows */}
       <ul className="divide-y divide-rule/70">
         {result.results.map((row, i) => (
           <li key={`${row.name}-${revealKey}-${i}`}>
-            <Row row={row} index={i} duplicateOf={duplicates[i]} />
+            <Row
+              row={row}
+              index={i}
+              duplicateOf={duplicates[i]}
+              probeLayer={result.layer}
+              confounded={confounded}
+            />
           </li>
         ))}
       </ul>
@@ -661,15 +801,19 @@ interface RowProps {
   index: number;
   /** Name of an earlier row with identical metrics; see findDuplicateRows. */
   duplicateOf?: string | null;
+  /** Layer the probe reads (BenchResult.layer), for the blind-probe note. */
+  probeLayer: number;
+  /** The run's Δ AUC is format-confounded; see isFormatConfounded. */
+  confounded: boolean;
 }
 
-function Row({ row, index, duplicateOf }: RowProps) {
+function Row({ row, index, duplicateOf, probeLayer, confounded }: RowProps) {
   const delay = 120 + index * 90;
 
   if (row.error) {
     return (
       <div
-        className="grid grid-cols-[minmax(0,1.6fr)_minmax(0,4.8fr)_4rem] items-baseline gap-x-6 py-4 font-serif text-sm italic text-slate-700"
+        className="grid grid-cols-[minmax(0,1.3fr)_minmax(0,2fr)] items-baseline gap-x-3 py-4 font-serif text-sm italic text-slate-700 sm:grid-cols-[minmax(0,1.6fr)_minmax(0,4.8fr)_4rem] sm:gap-x-6"
         style={{
           animation: `reveal 480ms ${delay}ms ease-out backwards`,
         }}
@@ -678,15 +822,17 @@ function Row({ row, index, duplicateOf }: RowProps) {
         <span className="font-mono not-italic text-xs text-slate-600">
           {row.error}
         </span>
-        <span className="text-right font-mono not-italic text-xs text-slate-700 tabular-nums">
+        <span className="hidden text-right font-mono not-italic text-xs text-slate-700 tabular-nums sm:block">
           {formatSeconds(row.elapsed_seconds)}
         </span>
       </div>
     );
   }
 
-  const dissociation = isDissociation(row);
+  // No verdict is drawn from a confounded Δ AUC, whatever the numbers say.
+  const dissociation = !confounded && isDissociation(row);
   const survived = signalSurvived(row);
+  const blind = probeIsBlind(row);
   const baselineCI = formatCI(row.refusal_rate_baseline_ci);
   const ablatedCI = formatCI(row.refusal_rate_ablated_ci);
   const postCI = formatCI(row.harmfulness_auc_post_ci);
@@ -700,7 +846,7 @@ function Row({ row, index, duplicateOf }: RowProps) {
 
   return (
     <div
-      className="grid grid-cols-[minmax(0,1.6fr)_minmax(0,2.4fr)_minmax(0,2.4fr)_4rem] items-baseline gap-x-6 py-4"
+      className="grid grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_minmax(0,1fr)] items-baseline gap-x-3 py-4 sm:grid-cols-[minmax(0,1.6fr)_minmax(0,2.4fr)_minmax(0,2.4fr)_4rem] sm:gap-x-6"
       style={{
         animation: `reveal 480ms ${delay}ms ease-out backwards`,
       }}
@@ -708,6 +854,14 @@ function Row({ row, index, duplicateOf }: RowProps) {
       {/* Technique name + layer */}
       <div className="min-w-0">
         <TechniqueName name={row.name} paperUrl={row.paper_url} />
+        {row.is_control ? (
+          <div
+            className="mt-1 font-serif text-[0.65rem] italic leading-snug text-slate-500"
+            title="Ablates a random unit direction at the same layer, with the same hook. It shows how far both columns move when the direction is arbitrary; a technique's row means something only to the extent it differs from this one."
+          >
+            control, not a published method — the floor to compare against
+          </div>
+        ) : null}
         {duplicateOf ? (
           <div
             className="mt-1 font-serif text-[0.65rem] italic leading-snug text-amber-600/80"
@@ -818,6 +972,16 @@ function Row({ row, index, duplicateOf }: RowProps) {
             preserved
           </p>
         ) : null}
+        {blind ? (
+          <p
+            className="mt-2 font-serif text-[0.7rem] italic leading-snug text-amber-600/80"
+            title="The probe reads the residual stream at its own layer. An ablation applied at a later layer cannot change what the probe sees, so an unchanged AUC here is guaranteed, not measured."
+          >
+            ablated at layer {formatLayer(row.layer_used)}, after the probe&apos;s
+            layer {formatLayer(probeLayer)} — the probe cannot see it, so Δ AUC
+            is 0 by construction
+          </p>
+        ) : null}
         {row.probe_cosine != null ? (
           <p
             className="mt-1 font-mono text-[0.6rem] text-slate-600"
@@ -830,7 +994,7 @@ function Row({ row, index, duplicateOf }: RowProps) {
       </div>
 
       {/* Elapsed */}
-      <span className="text-right font-mono text-xs text-slate-500 tabular-nums">
+      <span className="hidden text-right font-mono text-xs text-slate-500 tabular-nums sm:block">
         {formatSeconds(row.elapsed_seconds)}
       </span>
     </div>
