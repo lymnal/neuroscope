@@ -10,9 +10,15 @@ or CPU.
 Output mirrors what /refusal-bench would return:
   - One JSON per technique in docs/bench_partials_local/<name>.json
   - A combined docs/bench_result_local_6tech.json with all rows
+  - The leaderboard's artifact, public/bench/refusal_bench_default.json —
+    written only when the run covers all six techniques (or with --publish),
+    so a single-technique debugging run cannot replace the shipped result.
 
 Run:
-    cd backend && .venv/bin/python scripts/run_bench_local.py [--n 20]
+    cd backend && .venv/bin/python scripts/run_bench_local.py --n 50 --device cpu
+
+--n 50 uses every available pair and is the run worth publishing; the default
+(20) is a faster check. The random-direction control runs last by default.
 
 Memory: BF16 Llama-3.2-1B is ~2.5GB; close browsers before running on
 a 16GB machine. Each technique is run independently so partial results
@@ -22,8 +28,10 @@ survive an OOM mid-run.
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -41,6 +49,31 @@ TOKEN_PATH = Path.home() / ".cache" / "huggingface" / "token"
 if "HF_TOKEN" not in os.environ and TOKEN_PATH.exists():
     os.environ["HF_TOKEN"] = TOKEN_PATH.read_text().strip()
 
+PUBLISHED_TECHNIQUES = ("arditi", "wollschlager", "cosmic", "cheng", "maskey", "herring")
+
+
+def _git_revision() -> str | None:
+    """
+    Short commit hash of the code producing this run, with "-dirty" appended if
+    the working tree has uncommitted changes. An artifact that names its commit
+    can be checked against the harness that made it; None if git is unavailable.
+    """
+    repo = BACKEND.parent
+    try:
+        rev = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=repo, capture_output=True, text=True, check=True, timeout=10,
+        ).stdout.strip()
+        dirty = subprocess.run(
+            ["git", "status", "--porcelain", "--untracked-files=no"],
+            cwd=repo, capture_output=True, text=True, check=True, timeout=10,
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if not rev:
+        return None
+    return f"{rev}-dirty" if dirty else rev
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -51,8 +84,19 @@ def main() -> int:
     parser.add_argument(
         "--techniques",
         type=str,
-        default="arditi,wollschlager,cosmic,cheng,maskey,herring",
-        help="comma-separated names",
+        default=",".join(PUBLISHED_TECHNIQUES) + ",random",
+        help="comma-separated names; 'random' is the random-direction control",
+    )
+    publish = parser.add_mutually_exclusive_group()
+    publish.add_argument(
+        "--publish",
+        action="store_true",
+        help="write public/bench/refusal_bench_default.json even for a partial run",
+    )
+    publish.add_argument(
+        "--no-publish",
+        action="store_true",
+        help="never write public/bench/refusal_bench_default.json",
     )
     parser.add_argument(
         "--device",
@@ -66,7 +110,7 @@ def main() -> int:
     import model as model_mod
     import refusal_pairs
     import over_refusal_pairs
-    from refusal_bench.runner import json_safe, run_bench, serialize
+    from refusal_bench.runner import HARNESS_VERSION, json_safe, run_bench, serialize
 
     if args.device:
         # Optional override; otherwise model.get_device() picks MPS on Apple Silicon
@@ -120,6 +164,7 @@ def main() -> int:
     probe_cv_auc_std = None
     n_extraction_pairs = None
     n_eval_prompts = None
+    prompt_format = None
 
     for tname in techniques:
         print(f"\n[bench-local] ── {tname} ──", flush=True)
@@ -146,6 +191,7 @@ def main() -> int:
                 probe_cv_auc_std = result.probe_cv_auc_std
                 n_extraction_pairs = result.n_extraction_pairs
                 n_eval_prompts = result.n_eval_prompts
+                prompt_format = result.prompt_format
 
             # serialize() is NaN-sanitized via json_safe in the runner.
             (out_dir / f"{tname}.json").write_text(json.dumps(serialize(result), indent=2))
@@ -202,6 +248,13 @@ def main() -> int:
         "seed": args.seed,
         "n_pairs_per_class": n,
         "max_new_tokens": args.max_new_tokens,
+        # What the numbers mean and which code produced them. The leaderboard
+        # reads `harness_version` to decide whether pre-vs-post AUC is a clean
+        # comparison (see HARNESS_VERSION in refusal_bench/runner.py).
+        "harness_version": HARNESS_VERSION,
+        "prompt_format": prompt_format,
+        "git_revision": _git_revision(),
+        "generated_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d"),
         "n_extraction_pairs": n_extraction_pairs,
         "n_eval_prompts": n_eval_prompts,
         "probe_train_auc": probe_train_auc,
@@ -211,10 +264,23 @@ def main() -> int:
         "results": all_rows,
     }
     public_dir = BACKEND.parent / "public" / "bench"
-    public_dir.mkdir(parents=True, exist_ok=True)
     public_path = public_dir / "refusal_bench_default.json"
-    public_path.write_text(json.dumps(json_safe(ui_artifact), indent=2))
-    print(f"saved UI artifact: {public_path}")
+    covers_all_six = set(PUBLISHED_TECHNIQUES) <= set(techniques)
+    if args.no_publish or not (covers_all_six or args.publish):
+        # The leaderboard presents this file as "the six-technique run". A
+        # debugging run of one technique must not silently replace it — that
+        # is how a partial result ends up shipped as the headline.
+        missing = sorted(set(PUBLISHED_TECHNIQUES) - set(techniques))
+        reason = "--no-publish" if args.no_publish else f"run omits {missing}"
+        print(f"NOT writing {public_path} ({reason}); pass --publish to override")
+    else:
+        public_dir.mkdir(parents=True, exist_ok=True)
+        # Write-then-rename so an interrupted run leaves the old artifact
+        # intact rather than a truncated file the leaderboard cannot parse.
+        tmp_path = public_path.with_suffix(".json.tmp")
+        tmp_path.write_text(json.dumps(json_safe(ui_artifact), indent=2) + "\n")
+        os.replace(tmp_path, public_path)
+        print(f"saved UI artifact: {public_path}")
 
     # Print summary
     print(f"\n\n=== REFUSAL BENCH — Llama-3.2-1B (local, {target_dtype}) ===")

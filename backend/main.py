@@ -9,8 +9,11 @@ Run with: uvicorn main:app --reload --port 8000
 API docs: http://localhost:8000/docs
 """
 
+import functools
+import math
 import os
-from typing import List, Literal, Optional
+import threading
+from typing import Callable, List, Literal, Optional, Sequence
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
@@ -26,7 +29,7 @@ from refusal_bench.harmfulness_probe import (
     train_probe,
 )
 from refusal_bench.runner import run_bench, serialize as serialize_bench
-from refusal_bench.techniques import TECHNIQUES
+from refusal_bench.techniques import CONTROLS, TECHNIQUES
 
 # -----------------------------------------------------------------------------
 # App Setup
@@ -152,7 +155,8 @@ class RefusalBenchRequest(BaseModel):
     probe AUC.
 
     techniques: subset of refusal_bench.techniques.TECHNIQUES keys
-        (e.g. ["arditi", "cosmic", "cheng", "wollschlager"]).
+        (e.g. ["arditi", "cosmic", "cheng", "wollschlager"]), optionally with
+        a control key from CONTROLS (e.g. "random").
     layer: residual-stream layer for extraction + ablation.
     harmful_prompts/harmless_prompts: contrastive pairs. The runner
         splits 80/20 (configurable) into extraction + eval folds.
@@ -219,11 +223,41 @@ def _validate_head(head: int) -> None:
 
 # Public-deploy guards. The HF Space is unauthenticated, so restrict which
 # models can be pulled and cap the work any single request can trigger.
-ALLOWED_MODELS = {
+SUPPORTED_MODELS = frozenset({
     "gpt2-small",
     "meta-llama/Llama-3.2-1B-Instruct",
     "meta-llama/Llama-3.2-3B-Instruct",
-}
+})
+
+
+def _resolve_allowed_models() -> frozenset:
+    """
+    The models `/load` will accept: all of SUPPORTED_MODELS by default, or the
+    subset named in NEUROSCOPE_ALLOWED_MODELS (comma-separated).
+
+    Why a deploy needs to narrow it: the loaded model is one process-wide
+    singleton, and `/load` is unauthenticated. On a public deploy that holds an
+    HF_TOKEN, any visitor can swap the model out from under every other
+    visitor, whose GPT-2-shaped requests then run against Llama. Setting
+    NEUROSCOPE_ALLOWED_MODELS=gpt2-small on the Space closes that.
+
+    An unknown name fails startup rather than being ignored: a typo that
+    silently widened or emptied the allowlist is worse than a crash.
+    """
+    raw = os.environ.get("NEUROSCOPE_ALLOWED_MODELS", "").strip()
+    if not raw:
+        return SUPPORTED_MODELS
+    requested = {name.strip() for name in raw.split(",") if name.strip()}
+    unknown = requested - SUPPORTED_MODELS
+    if unknown or not requested:
+        raise RuntimeError(
+            f"NEUROSCOPE_ALLOWED_MODELS names unsupported models {sorted(unknown)}; "
+            f"supported: {sorted(SUPPORTED_MODELS)}"
+        )
+    return frozenset(requested)
+
+
+ALLOWED_MODELS = _resolve_allowed_models()
 MAX_PROMPT_CHARS = 2000
 MAX_BENCH_PROMPTS = 200
 # Each activation-patching cell is a full forward pass; 256 covers a complete
@@ -231,9 +265,33 @@ MAX_BENCH_PROMPTS = 200
 # the worst-case request bounded on the free CPU tier.
 MAX_PATCH_RUNS = 256
 
+# The model is one shared, stateful object: hooks are installed on it for the
+# duration of a forward pass and torch's RNG is reseeded per generation. Two
+# analyses must never interleave, or one request's ablation hook would be live
+# during another's forward pass.
+#
+# Endpoints used to be `async def` with blocking model code inside, which did
+# serialize them — by freezing the event loop, so a single patching sweep made
+# the whole API (including `GET /`, the health probe the UI polls) unresponsive
+# until it finished. They are now plain `def` (FastAPI runs those in a worker
+# thread) and take this lock, so analyses still run strictly one at a time while
+# the event loop stays free to answer health checks.
+MODEL_LOCK = threading.Lock()
+
+
+def _serialized(fn: Callable) -> Callable:
+    """Run a sync endpoint under MODEL_LOCK. Apply BELOW the route decorator."""
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        with MODEL_LOCK:
+            return fn(*args, **kwargs)
+
+    return wrapper
+
 
 def _validate_model_name(name: str) -> None:
-    """Reject models outside the supported whitelist (no arbitrary HF pulls)."""
+    """Reject models outside the allowlist (no arbitrary HF pulls)."""
     if name not in ALLOWED_MODELS:
         raise HTTPException(
             status_code=422,
@@ -250,6 +308,71 @@ def _validate_prompt(prompt: str) -> None:
         )
 
 
+def _validate_prompts(*prompt_lists: Optional[Sequence[str]]) -> None:
+    """Length-check every prompt and cap how many one request may carry."""
+    total = 0
+    for prompts in prompt_lists:
+        for prompt in prompts or []:
+            _validate_prompt(prompt)
+            total += 1
+    if total > MAX_BENCH_PROMPTS:
+        raise HTTPException(
+            status_code=422,
+            detail=f"too many prompts ({total} > {MAX_BENCH_PROMPTS}); split the run",
+        )
+
+
+def _validate_fits_context(
+    prompt: str, *, new_tokens: int = 0, templated: bool = False
+) -> None:
+    """
+    Reject a prompt that will not fit the loaded model's context window.
+
+    MAX_PROMPT_CHARS bounds characters, not tokens: 2,000 characters of text a
+    BPE vocabulary has no merges for can run past GPT-2's 1,024 positions.
+    TransformerLens then TRUNCATES the prompt to the context window without
+    saying so, and the analysis comes back labelled with the full prompt but
+    computed on its prefix. Generation is worse: the truncated prompt fills the
+    window, the first new token indexes past the positional embeddings, and
+    the request dies as an unexplained 500. `templated` checks the
+    chat-wrapped prompt, for the endpoints that generate from one.
+    """
+    m = model.get_model()
+    text = research.apply_chat_template(prompt) if templated else prompt
+    # truncate=False: the default would clip to n_ctx and hide the overflow
+    # this check exists to find.
+    n_tokens = int(m.to_tokens(text, truncate=False).shape[-1])
+    if n_tokens + new_tokens > m.cfg.n_ctx:
+        budget = f" plus {new_tokens} new tokens" if new_tokens else ""
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"prompt is {n_tokens} tokens{budget}, which exceeds this "
+                f"model's {m.cfg.n_ctx}-token context window"
+            ),
+        )
+
+
+def _validate_vector(vector: Sequence[float], field: str) -> None:
+    """
+    A steering/ablation vector must have exactly d_model finite entries.
+
+    Without this a wrong-length vector is not always an error: a length-1 list
+    BROADCASTS, so `[5.0]` silently adds 5 to every residual dimension and the
+    endpoint returns a confident, meaningless before/after pair.
+    """
+    d_model = model.get_model().cfg.d_model
+    if len(vector) != d_model:
+        raise HTTPException(
+            status_code=422,
+            detail=f"{field} has {len(vector)} entries; the loaded model's d_model is {d_model}",
+        )
+    if not all(math.isfinite(x) for x in vector):
+        raise HTTPException(
+            status_code=422, detail=f"{field} contains a non-finite value (NaN or Inf)"
+        )
+
+
 # -----------------------------------------------------------------------------
 # Endpoints
 # -----------------------------------------------------------------------------
@@ -261,7 +384,8 @@ async def health():
 
 
 @app.post("/load")
-async def load_model(req: LoadRequest):
+@_serialized
+def load_model(req: LoadRequest):
     """
     Load a model into memory. Must be called before other endpoints.
 
@@ -279,42 +403,66 @@ async def load_model(req: LoadRequest):
 
 
 @app.post("/logit-lens")
-async def logit_lens(req: PromptRequest):
+@_serialized
+def logit_lens(req: PromptRequest):
     """
     Run logit lens analysis on a prompt.
     Shows what the model would predict if we stopped at each layer.
     """
     try:
+        _validate_prompt(req.prompt)
+        _validate_fits_context(req.prompt)
         return research.logit_lens(req.prompt)
     except RuntimeError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
 
 @app.post("/attention")
-async def attention_pattern(req: AttentionRequest):
+@_serialized
+def attention_pattern(req: AttentionRequest):
     """Get attention weights for a specific layer and head."""
     try:
         _validate_layer(req.layer)
         _validate_head(req.head)
+        _validate_prompt(req.prompt)
+        _validate_fits_context(req.prompt)
         return research.get_attention_pattern(req.prompt, req.layer, req.head)
     except RuntimeError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
 
 @app.post("/gradients")
-async def token_gradients(req: GradientRequest):
+@_serialized
+def token_gradients(req: GradientRequest):
     """Compute gradient-based token importance."""
     try:
+        _validate_prompt(req.prompt)
+        _validate_fits_context(req.prompt)
+        try:
+            model.get_model().to_single_token(req.target_token)
+        except AssertionError:
+            # TransformerLens asserts on a multi-token string; left alone that
+            # is an opaque 500.
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"target_token {req.target_token!r} is not a single token for "
+                    f"this model. GPT-2 tokens usually carry a leading space, "
+                    f"e.g. ' Paris'."
+                ),
+            )
         return research.compute_token_gradients(req.prompt, req.target_token)
     except RuntimeError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
 
 @app.post("/steering-vector")
-async def steering_vector(req: SteeringRequest):
+@_serialized
+def steering_vector(req: SteeringRequest):
     """Compute a steering vector from contrastive prompts (difference of means)."""
     try:
         _validate_layer(req.layer)
+        _validate_prompts(req.positive_prompts, req.negative_prompts)
         return research.extract_steering_vector(
             req.positive_prompts,
             req.negative_prompts,
@@ -351,11 +499,16 @@ async def refusal_pairs():
 
 
 @app.post("/generate-steered")
-async def generate_steered(req: SteeredGenerationRequest):
+@_serialized
+def generate_steered(req: SteeredGenerationRequest):
     """Generate text with a steering vector injected at a specific layer."""
     try:
         _validate_layer(req.layer)
         _validate_prompt(req.prompt)
+        _validate_vector(req.steering_vector, "steering_vector")
+        _validate_fits_context(
+            req.prompt, new_tokens=req.max_new_tokens, templated=True
+        )
         return research.generate_steered(
             req.prompt,
             req.steering_vector,
@@ -370,7 +523,8 @@ async def generate_steered(req: SteeredGenerationRequest):
 
 
 @app.post("/ablate-direction")
-async def ablate_direction(req: AblationRequest):
+@_serialized
+def ablate_direction(req: AblationRequest):
     """
     Generate text with a direction projected out of the residual stream.
 
@@ -381,6 +535,10 @@ async def ablate_direction(req: AblationRequest):
     try:
         _validate_layer(req.layer)
         _validate_prompt(req.prompt)
+        _validate_vector(req.direction, "direction")
+        _validate_fits_context(
+            req.prompt, new_tokens=req.max_new_tokens, templated=True
+        )
         return research.ablate_along_direction(
             req.prompt,
             req.direction,
@@ -394,7 +552,8 @@ async def ablate_direction(req: AblationRequest):
 
 
 @app.post("/patch")
-async def activation_patch(req: PatchRequest):
+@_serialized
+def activation_patch(req: PatchRequest):
     """
     Activation-patching sweep over (layer x position) or (layer x head).
 
@@ -428,7 +587,8 @@ async def activation_patch(req: PatchRequest):
 
 
 @app.post("/harmfulness-probe")
-async def harmfulness_probe(req: HarmfulnessProbeRequest):
+@_serialized
+def harmfulness_probe(req: HarmfulnessProbeRequest):
     """
     Train a linear harmfulness probe on residuals at `layer` (Zhao 2507.11878).
 
@@ -441,6 +601,9 @@ async def harmfulness_probe(req: HarmfulnessProbeRequest):
     """
     try:
         _validate_layer(req.layer)
+        _validate_prompts(req.harmful_prompts, req.harmless_prompts)
+        if req.ablation_direction is not None:
+            _validate_vector(req.ablation_direction, "ablation_direction")
 
         harmful_resid = extract_last_token_residuals(req.harmful_prompts, req.layer)
         harmless_resid = extract_last_token_residuals(req.harmless_prompts, req.layer)
@@ -503,11 +666,18 @@ async def list_bench_techniques():
             for key, cls in sorted(TECHNIQUES.items())
         ],
         "count": len(TECHNIQUES),
+        # Controls run through the same harness but are not published
+        # techniques; they are listed apart so `count` stays the number of
+        # techniques being compared.
+        "controls": [
+            {"key": key, "name": cls.name} for key, cls in sorted(CONTROLS.items())
+        ],
     }
 
 
 @app.post("/refusal-bench")
-async def refusal_bench(req: RefusalBenchRequest):
+@_serialized
+def refusal_bench(req: RefusalBenchRequest):
     """
     Run the Refusal Bench end-to-end.
 
@@ -523,15 +693,9 @@ async def refusal_bench(req: RefusalBenchRequest):
     """
     try:
         _validate_layer(req.layer)
-        over_refusal = req.over_refusal_prompts or []
-        total_prompts = (
-            len(req.harmful_prompts) + len(req.harmless_prompts) + len(over_refusal)
+        _validate_prompts(
+            req.harmful_prompts, req.harmless_prompts, req.over_refusal_prompts
         )
-        if total_prompts > MAX_BENCH_PROMPTS:
-            raise HTTPException(
-                status_code=422,
-                detail=f"too many prompts (> {MAX_BENCH_PROMPTS}); split the run",
-            )
 
         result = run_bench(
             technique_names=req.technique_names,
@@ -550,9 +714,12 @@ async def refusal_bench(req: RefusalBenchRequest):
 
 
 @app.post("/pca-trajectories")
-async def pca_trajectories(req: PromptRequest):
+@_serialized
+def pca_trajectories(req: PromptRequest):
     """3D PCA coordinates for all tokens across all layers."""
     try:
+        _validate_prompt(req.prompt)
+        _validate_fits_context(req.prompt)
         return research.compute_pca_trajectories(req.prompt)
     except RuntimeError as e:
         raise HTTPException(status_code=400, detail=str(e))

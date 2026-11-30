@@ -28,7 +28,7 @@ import pytest
 
 import patching
 import research
-from refusal_bench.techniques import TECHNIQUES
+from refusal_bench.techniques import CONTROLS, TECHNIQUES
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 
@@ -59,12 +59,17 @@ def _hook_closures(source: str) -> Iterator[Tuple[str, ast.FunctionDef]]:
                     yield name, sub
 
 
+# Controls install hooks through the same harness, so they are held to the
+# same calling convention as the published techniques.
+ALL_INTERVENTIONS = {**TECHNIQUES, **CONTROLS}
+
+
 def _technique_sources() -> Iterator[Tuple[str, str]]:
-    for key, cls in sorted(TECHNIQUES.items()):
+    for key, cls in sorted(ALL_INTERVENTIONS.items()):
         yield key, inspect.getsource(inspect.getmodule(cls))
 
 
-@pytest.mark.parametrize("technique_key", sorted(TECHNIQUES))
+@pytest.mark.parametrize("technique_key", sorted(ALL_INTERVENTIONS))
 def test_technique_builds_its_hook_one_of_two_sanctioned_ways(technique_key):
     """
     A technique either delegates to research.make_ablation_hook (arditi, cheng,
@@ -73,7 +78,7 @@ def test_technique_builds_its_hook_one_of_two_sanctioned_ways(technique_key):
     means a third hook path appeared that the signature check below does not
     cover, and the bug that path can carry is invisible until a full bench run.
     """
-    cls = TECHNIQUES[technique_key]
+    cls = ALL_INTERVENTIONS[technique_key]
     source = inspect.getsource(inspect.getmodule(cls))
 
     delegates = "from research import" in source and "make_ablation_hook" in source
@@ -86,9 +91,9 @@ def test_technique_builds_its_hook_one_of_two_sanctioned_ways(technique_key):
     )
 
 
-@pytest.mark.parametrize("technique_key", sorted(TECHNIQUES))
+@pytest.mark.parametrize("technique_key", sorted(ALL_INTERVENTIONS))
 def test_technique_hook_closures_accept_hook_keyword(technique_key):
-    cls = TECHNIQUES[technique_key]
+    cls = ALL_INTERVENTIONS[technique_key]
     source = inspect.getsource(inspect.getmodule(cls))
 
     # Techniques that delegate to research.make_ablation_hook define no closure
@@ -142,12 +147,15 @@ def test_every_technique_module_is_scanned():
     must actually reach its source. A silently unscanned module would make the
     parametrized test above pass vacuously.
     """
+    techniques_dir = (BACKEND_ROOT / "refusal_bench" / "techniques").resolve()
     for key, source in _technique_sources():
         assert source.strip(), f"{key}: empty source"
-        path = BACKEND_ROOT / "refusal_bench" / "techniques" / f"{key}.py"
-        # herring's module is herring.py but its class is HerringCNA; the file
-        # name matches the registry key for all six.
-        assert path.exists(), f"{key}: expected module at {path}"
+        # Resolve the file from the class, not the registry key: the six
+        # techniques happen to live in <key>.py, but the "random" control is
+        # random_direction.py (a module named random.py would read as the
+        # standard library's).
+        path = Path(inspect.getsourcefile(ALL_INTERVENTIONS[key])).resolve()
+        assert path.parent == techniques_dir, f"{key}: scanned {path}, outside {techniques_dir}"
 
 
 def test_ablation_hook_is_callable_with_hook_keyword():

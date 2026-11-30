@@ -200,15 +200,11 @@ class _ExplodingTechnique(_StubTechnique):
 def stubbed_runner(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(runner, "get_model", lambda: object())
     monkeypatch.setattr(runner, "get_model_name", lambda: "stub-model")
+    monkeypatch.setattr(runner, "prompt_format", lambda: "raw")
     monkeypatch.setattr(
         runner,
-        "extract_last_token_residuals",
-        lambda prompts, layer: _stub_residuals(prompts),
-    )
-    monkeypatch.setattr(
-        runner,
-        "_extract_residuals_with_hook",
-        lambda prompts, layer, hook_name, hook_fn: _stub_residuals(prompts),
+        "_extract_residuals",
+        lambda prompts, layer, hook_name=None, hook_fn=None: _stub_residuals(prompts),
     )
 
     def fake_generate(

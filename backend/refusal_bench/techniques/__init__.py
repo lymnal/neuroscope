@@ -12,6 +12,10 @@ Six techniques in scope (alphabetical):
     herring      — contrastive neuron ablation (MLP-level)
     maskey       — over-refusal vs harmful-refusal decomposition
     wollschlager — polyhedral cone (rank-k iterative orthogonal)
+
+Plus one control, kept in a separate registry so it is never counted as a
+technique:
+    random       — projection ablation of a seeded random unit vector
 """
 
 from .arditi import Arditi
@@ -19,6 +23,7 @@ from .cheng import Cheng
 from .cosmic import Cosmic
 from .herring import HerringCNA
 from .maskey import Maskey
+from .random_direction import RandomDirection
 from .wollschlager import Wollschlager
 
 TECHNIQUES = {
@@ -30,8 +35,18 @@ TECHNIQUES = {
     "wollschlager": Wollschlager,
 }
 
+# Controls run through the same harness and produce the same row shape, but
+# answer "what does a non-specific intervention do?" rather than "what does
+# this published technique do?". run_bench accepts their keys alongside
+# technique keys and marks their rows `is_control=True`.
+CONTROLS = {
+    "random": RandomDirection,
+}
+
 __all__ = [
     "TECHNIQUES",
+    "CONTROLS",
+    "RandomDirection",
     "Arditi",
     "Cheng",
     "Cosmic",

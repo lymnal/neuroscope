@@ -25,6 +25,20 @@ from model import get_model, get_model_name, run_with_cache
 # prompts will not produce realistic refusals. Base models like gpt2-small
 # have no chat template, so we no-op there.
 
+def is_instruct_model() -> bool:
+    """Name-based: "instruct" anywhere in the loaded model's name."""
+    return "instruct" in (get_model_name() or "").lower()
+
+
+def prompt_format() -> str:
+    """
+    Which envelope `apply_chat_template` puts prompts in for the loaded model:
+    "chat_template" for instruct models, "raw" otherwise. Recorded in bench
+    artifacts so a result says what its prompts looked like.
+    """
+    return "chat_template" if is_instruct_model() else "raw"
+
+
 def apply_chat_template(prompt: str) -> str:
     """
     Wrap `prompt` in the loaded model's chat template if it's instruct-tuned.
@@ -33,20 +47,35 @@ def apply_chat_template(prompt: str) -> str:
     For non-instruct models the prompt is returned unchanged, so existing
     GPT-2 behavior is preserved.
 
-    Call this from generation paths (steering, refusal-direction ablation)
-    and from contrastive-vector extraction on instruct models. Do NOT call
-    it from logit_lens / attention / gradients — those probe raw
-    representations and should see the prompt as-is.
+    Call this from EVERY path whose activations feed an intervention or a
+    probe: generation (steering, ablation), contrastive-vector extraction, and
+    probe residual extraction. A direction or probe fitted on one prompt format
+    and applied to another measures the format change, not the intervention
+    (the refusal bench did exactly that before harness v2 — see
+    refusal_bench/runner.py). Do NOT call it from logit_lens / attention /
+    gradients — those inspect the prompt as typed.
+
+    The returned string never starts with the tokenizer's BOS token when the
+    model will prepend one itself. Chat templates emit BOS as literal text
+    (Llama-3.x starts with `<|begin_of_text|>`), and TransformerLens prepends a
+    BOS of its own whenever it tokenizes a string (`default_prepend_bos`), so
+    passing the template output through unchanged yields `[BOS, BOS, ...]` —
+    one position further from anything the model saw in training.
     """
-    name = get_model_name() or ""
-    if "instruct" not in name.lower():
+    if not is_instruct_model():
         return prompt
-    tokenizer = get_model().tokenizer
-    return tokenizer.apply_chat_template(
+    model = get_model()
+    tokenizer = model.tokenizer
+    formatted = tokenizer.apply_chat_template(
         [{"role": "user", "content": prompt}],
         tokenize=False,
         add_generation_prompt=True,
     )
+    bos = getattr(tokenizer, "bos_token", None)
+    model_prepends_bos = bool(getattr(model.cfg, "default_prepend_bos", True))
+    if bos and model_prepends_bos and formatted.startswith(bos):
+        formatted = formatted[len(bos):]
+    return formatted
 
 
 # -----------------------------------------------------------------------------
@@ -304,7 +333,9 @@ def extract_steering_vector(
 
     def get_last_token_activation(prompt: str, layer_idx: int) -> torch.Tensor:
         """Extract residual stream at layer for the last token."""
-        _, _, cache = run_with_cache(prompt)
+        # Same envelope generate_steered / ablate_along_direction use, so the
+        # vector is read where it will be applied. No-op on GPT-2.
+        _, _, cache = run_with_cache(apply_chat_template(prompt))
         resid = cache[f"blocks.{layer_idx}.hook_resid_post"]
         return resid[0, -1, :]  # [d_model]
 

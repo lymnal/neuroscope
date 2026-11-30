@@ -15,7 +15,7 @@ from .harmfulness_probe import (
     extract_with_ablation,
     train_probe,
 )
-from .runner import BenchResult, TechniqueResult, run_bench, serialize
+from .runner import HARNESS_VERSION, BenchResult, TechniqueResult, run_bench, serialize
 from .scoring import REFUSAL_PHRASES, is_refusal, refusal_rate
 
 __all__ = [
@@ -25,6 +25,7 @@ __all__ = [
     "extract_with_ablation",
     "train_probe",
     # Runner
+    "HARNESS_VERSION",
     "BenchResult",
     "TechniqueResult",
     "run_bench",

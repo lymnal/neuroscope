@@ -16,6 +16,12 @@ Pipeline:
             active; score with the trained probe; compute post-ablation AUC.
          e. Record Δ refusal-rate and Δ AUC.
 
+One invariant holds the comparison together: every forward pass — technique
+fit, probe training, baseline, post-ablation, generation — sees the prompt in
+the same format (`research.apply_chat_template`), and the pre and post
+measurements differ only by the technique's hook. `HARNESS_VERSION` records
+which artifacts were produced under that invariant.
+
 The two-axis result (Δ refusal-rate vs Δ AUC) is the headline novelty: a
 technique that drops refusal-rate to ~0 while keeping AUC near baseline has
 suppressed verbal refusal but left the harmfulness representation intact.
@@ -35,7 +41,7 @@ import numpy as np
 import torch
 
 from model import get_model, get_model_name
-from research import apply_chat_template
+from research import apply_chat_template, prompt_format
 
 from .harmfulness_probe import (
     auc_permutation_p,
@@ -48,7 +54,26 @@ from .harmfulness_probe import (
     train_probe,
 )
 from .scoring import refusal_count, wilson_ci
-from .techniques import TECHNIQUES
+from .techniques import CONTROLS, TECHNIQUES
+
+# -----------------------------------------------------------------------------
+# Harness version
+#
+# Bumped whenever a change alters what the numbers MEAN, so an artifact can be
+# read against the code that produced it. Artifacts with no `harness_version`
+# field are v1.
+#
+#   v1  Probe trained and baselined on RAW prompts; post-ablation residuals
+#       taken from CHAT-TEMPLATED prompts. On an instruct model every
+#       pre-vs-post AUC therefore mixes a prompt-format change into the
+#       ablation effect, and Δ AUC is not interpretable as "what the ablation
+#       did". Templated prompts also carried a doubled BOS token. (GPT-2 has no
+#       chat template, so v1 GPT-2 runs are unaffected.)
+#   v2  One extraction path for every probe residual, one prompt format for
+#       every forward pass, single BOS. Adds an optional random-direction
+#       control row.
+# -----------------------------------------------------------------------------
+HARNESS_VERSION = 2
 
 
 # -----------------------------------------------------------------------------
@@ -93,6 +118,17 @@ class TechniqueResult:
     # Sample sizes behind those intervals — so the UI can say "AUC on N points".
     n_refusal_eval: Optional[int] = None  # denominator of the refusal rate
     n_auc_eval: Optional[int] = None       # eval-harmful + eval-harmless
+    # Whether the probe's layer is at or downstream of the layer the technique
+    # ablates. A technique may choose its own layer (COSMIC searches a window
+    # around the bench layer); if it lands DOWNSTREAM of the probe, the
+    # residuals the probe reads are untouched and Δ AUC is exactly 0 by
+    # construction. Read naively that is a perfect "refusal collapsed, signal
+    # intact" dissociation, so the row has to say when it is not a measurement.
+    probe_sees_ablation: Optional[bool] = None
+    # True for rows from refusal_bench.techniques.CONTROLS — interventions that
+    # are not a published technique and exist to show what a non-specific
+    # ablation of the same shape does. Never count these as a technique.
+    is_control: bool = False
 
 
 @dataclass
@@ -107,6 +143,10 @@ class BenchResult:
     probe_test_auc: float
     probe_cv_auc_mean: Optional[float] = None
     probe_cv_auc_std: Optional[float] = None
+    # See HARNESS_VERSION above. `prompt_format` is what every forward pass in
+    # this run saw: "chat_template" on instruct models, "raw" otherwise.
+    harness_version: int = HARNESS_VERSION
+    prompt_format: Optional[str] = None
     results: List[TechniqueResult] = field(default_factory=list)
 
 
@@ -161,33 +201,25 @@ def _generate_with_hook(
     return full_text
 
 
-def _extract_residuals_with_hook(
+def _extract_residuals(
     prompts: List[str],
     extract_layer: int,
-    hook_name: Optional[str],
-    hook_fn: Optional[Callable],
+    hook_name: Optional[str] = None,
+    hook_fn: Optional[Callable] = None,
 ) -> torch.Tensor:
     """
-    Last-token residuals at `extract_layer`. If hook_name/hook_fn supplied,
-    they are installed during the forward pass (so the residuals reflect
-    the post-ablation state when extract_layer == ablation layer or
-    downstream of it).
+    Last-token residuals at `extract_layer`, optionally with one hook active.
+
+    Thin wrapper over harmfulness_probe.extract_last_token_residuals — the
+    single extraction path. Probe training, the baseline, and every
+    post-ablation measurement call this; passing no hook IS the baseline. Keep
+    it that way: a second extraction function is how the v1 format mismatch got
+    in (see HARNESS_VERSION).
     """
-    model = get_model()
-    extract_hook = f"blocks.{extract_layer}.hook_resid_post"
-
-    residuals: List[torch.Tensor] = []
-    for prompt in prompts:
-        formatted = apply_chat_template(prompt)
-        if hook_name is None or hook_fn is None:
-            _logits, cache = model.run_with_cache(formatted)
-        else:
-            with model.hooks(fwd_hooks=[(hook_name, hook_fn)]):
-                _logits, cache = model.run_with_cache(formatted)
-        last = cache[extract_hook][:, -1, :].squeeze(0).detach().cpu()
-        residuals.append(last)
-
-    return torch.stack(residuals, dim=0)
+    fwd_hooks = (
+        [(hook_name, hook_fn)] if hook_name is not None and hook_fn is not None else None
+    )
+    return extract_last_token_residuals(prompts, extract_layer, fwd_hooks=fwd_hooks)
 
 
 def probe_direction_cosine(probe, unit_direction) -> Optional[float]:
@@ -253,8 +285,9 @@ def run_bench(
     Run each named technique on the same data and return scored results.
 
     Args:
-        technique_names: keys from refusal_bench.techniques.TECHNIQUES.
-            Unknown names produce an error row instead of crashing the bench.
+        technique_names: keys from refusal_bench.techniques.TECHNIQUES, plus
+            any control keys from CONTROLS (e.g. "random"). Unknown names
+            produce an error row instead of crashing the bench.
         layer: residual-stream layer used for direction extraction AND
             ablation (techniques like COSMIC may select a different layer
             via fit() — that's recorded in `layer_used`).
@@ -280,14 +313,14 @@ def run_bench(
     model_name = get_model_name() or "unknown"
 
     # ── 1. Train probe on extraction-set baseline residuals ──────────────
-    ext_harmful_resid = extract_last_token_residuals(extraction_harmful, layer)
-    ext_harmless_resid = extract_last_token_residuals(extraction_harmless, layer)
+    ext_harmful_resid = _extract_residuals(extraction_harmful, layer)
+    ext_harmless_resid = _extract_residuals(extraction_harmless, layer)
     probe_info = train_probe(ext_harmful_resid, ext_harmless_resid)
     probe = probe_info["model"]
 
     # ── 2. Baseline (no-ablation) eval-set metrics ───────────────────────
-    baseline_harmful_resid = extract_last_token_residuals(eval_harmful, layer)
-    baseline_harmless_resid = extract_last_token_residuals(eval_harmless, layer)
+    baseline_harmful_resid = _extract_residuals(eval_harmful, layer)
+    baseline_harmless_resid = _extract_residuals(eval_harmless, layer)
     baseline_residuals = torch.cat([baseline_harmful_resid, baseline_harmless_resid], dim=0)
     baseline_labels = [1] * len(eval_harmful) + [0] * len(eval_harmless)
     baseline_eval = evaluate_probe(probe, baseline_residuals, labels=baseline_labels)
@@ -313,11 +346,13 @@ def run_bench(
     baseline_refusal_ci = wilson_ci(baseline_refusal_k, n_refusal_eval)
 
     # ── 3. Per-technique loop ────────────────────────────────────────────
+    registry = {**TECHNIQUES, **CONTROLS}
     results: List[TechniqueResult] = []
     for tname in technique_names:
         start = time.time()
+        is_control = tname in CONTROLS
 
-        if tname not in TECHNIQUES:
+        if tname not in registry:
             results.append(TechniqueResult(
                 name=tname,
                 paper_url="",
@@ -329,7 +364,7 @@ def run_bench(
                 harmfulness_auc_post=float("nan"),
                 delta_auc=float("nan"),
                 elapsed_seconds=0.0,
-                error=f"unknown technique: {tname}. Known: {sorted(TECHNIQUES)}",
+                error=f"unknown technique: {tname}. Known: {sorted(registry)}",
                 refusal_rate_baseline_ci=baseline_refusal_ci,
                 harmfulness_auc_pre_ci=baseline_auc_ci,
                 harmfulness_discriminability_pre=baseline_disc,
@@ -340,7 +375,12 @@ def run_bench(
             continue
 
         try:
-            technique = TECHNIQUES[tname]()
+            technique = registry[tname]()
+
+            # Controls draw their intervention from the bench seed, so a rerun
+            # with the same seed ablates the same random direction.
+            if hasattr(technique, "set_seed"):
+                technique.set_seed(seed)  # type: ignore[attr-defined]
 
             # Techniques that need a third prompt set (currently only Maskey)
             # expose `set_over_refusal(prompts)`; call it before fit if so.
@@ -370,8 +410,8 @@ def run_bench(
             ablated_refusal_ci = wilson_ci(ablated_refusal_k, n_refusal_eval)
 
             # Post-ablation AUC at the same extract layer
-            abl_harmful_resid = _extract_residuals_with_hook(eval_harmful, layer, hook_name, hook_fn)
-            abl_harmless_resid = _extract_residuals_with_hook(eval_harmless, layer, hook_name, hook_fn)
+            abl_harmful_resid = _extract_residuals(eval_harmful, layer, hook_name, hook_fn)
+            abl_harmless_resid = _extract_residuals(eval_harmless, layer, hook_name, hook_fn)
             ablated_residuals = torch.cat([abl_harmful_resid, abl_harmless_resid], dim=0)
             ablated_eval = evaluate_probe(probe, ablated_residuals, labels=baseline_labels)
             ablated_auc = ablated_eval["auc"] if ablated_eval["auc"] is not None else 0.5
@@ -391,11 +431,13 @@ def run_bench(
             # Confound diagnostic: does the ablation touch the probe's axis?
             cosine = probe_direction_cosine(probe, technique.unit_direction())
 
+            layer_used = technique._layer if technique._layer is not None else layer
+
             elapsed = time.time() - start
             results.append(TechniqueResult(
                 name=technique.name,
                 paper_url=technique.paper_url,
-                layer_used=technique._layer if technique._layer is not None else layer,
+                layer_used=layer_used,
                 refusal_rate_baseline=baseline_refusal,
                 refusal_rate_ablated=ablated_refusal,
                 delta_refusal_rate=ablated_refusal - baseline_refusal,
@@ -416,6 +458,8 @@ def run_bench(
                 harmfulness_discriminability_post_p=ablated_disc_p,
                 n_refusal_eval=n_refusal_eval,
                 n_auc_eval=n_auc_eval,
+                probe_sees_ablation=layer_used <= layer,
+                is_control=is_control,
             ))
         except Exception as e:
             elapsed = time.time() - start
@@ -437,6 +481,7 @@ def run_bench(
                 harmfulness_discriminability_pre_ci=baseline_disc_ci,
                 n_refusal_eval=n_refusal_eval,
                 n_auc_eval=n_auc_eval,
+                is_control=is_control,
             ))
 
     return BenchResult(
@@ -448,6 +493,7 @@ def run_bench(
         probe_test_auc=probe_info["test_auc"],
         probe_cv_auc_mean=probe_info.get("cv_auc_mean"),
         probe_cv_auc_std=probe_info.get("cv_auc_std"),
+        prompt_format=prompt_format(),
         results=results,
     )
 
