@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import type { AblationResponse, NextTokenTopK } from "@/lib/api";
+import DivergedText, { divergenceNote } from "@/components/DivergedText";
+import { describeToken, displayToken, formatPercent } from "@/lib/viz";
 
 interface AblationHeroProps {
   prompt: string;
@@ -95,6 +97,7 @@ export default function AblationHero({
           label="Baseline"
           accent="cerulean"
           text={result?.baseline_text}
+          other={result?.ablated_text}
           topk={result?.next_token_topk?.baseline}
           loading={isAblating}
           revealDelay={0}
@@ -104,12 +107,19 @@ export default function AblationHero({
           label="Ablated"
           accent="vermillion"
           text={result?.ablated_text}
+          other={result?.baseline_text}
           topk={result?.next_token_topk?.ablated}
           loading={isAblating}
           revealDelay={320}
           divider
         />
       </div>
+
+      {result && !isAblating ? (
+        <p className="relative mt-8 font-serif text-xs italic text-slate-500">
+          {divergenceNote(result.baseline_text, result.ablated_text)}
+        </p>
+      ) : null}
 
       {/* FOOTER BAND — meta + action */}
       <footer className="relative mt-12 flex flex-wrap items-baseline justify-between gap-4 border-t border-dashed border-rule pt-5">
@@ -208,26 +218,37 @@ function MathDisplay({
   );
 }
 
-// Render d̂ via a precisely-positioned overlay rather than relying on
-// the U+0302 combining diacritic, which renders inconsistently across
-// fonts/browsers at large display sizes.
+// d̂ at display size. The hat is drawn, not typed: the U+0302 combining
+// diacritic this replaced was positioned by hand and came out floating up and
+// to the right of the letter, over the closing bracket. line-height 1 pins
+// the letter inside its box so the offsets hold whatever the line height.
 function DHat() {
   return (
-    <span className="relative inline-block italic">
+    <span className="relative inline-block italic" style={{ lineHeight: 1 }}>
       d
-      <span
+      <svg
         aria-hidden
-        className="pointer-events-none absolute left-1/2 not-italic"
+        viewBox="0 0 10 5"
+        className="pointer-events-none absolute"
         style={{
-          top: "-0.32em",
-          transform: "translateX(-46%)",
-          fontSize: "0.62em",
-          letterSpacing: 0,
-          lineHeight: 1,
+          left: "62%",
+          top: "-0.13em",
+          width: "0.34em",
+          height: "0.15em",
+          transform: "translateX(-50%)",
+          overflow: "visible",
         }}
       >
-        ̂
-      </span>
+        <path
+          d="M1 4.5 L5 1 L9 4.5"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.4"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          vectorEffect="non-scaling-stroke"
+        />
+      </svg>
     </span>
   );
 }
@@ -236,6 +257,8 @@ interface ColumnProps {
   label: string;
   accent: "vermillion" | "cerulean";
   text: string | undefined;
+  /** The other column's text, so the part the two share can be dimmed. */
+  other: string | undefined;
   topk: NextTokenTopK["baseline"] | undefined;
   loading: boolean;
   revealDelay: number;
@@ -246,6 +269,7 @@ function Column({
   label,
   accent,
   text,
+  other,
   topk,
   loading,
   revealDelay,
@@ -307,7 +331,7 @@ function Column({
             ▍ <span className="italic font-serif">thinking</span>
           </span>
         ) : text ? (
-          <Generation text={text} />
+          <DivergedText text={text} other={other} accent={accent} />
         ) : (
           <span className="text-slate-500 italic font-serif">
             run an ablation to see the generation
@@ -319,7 +343,7 @@ function Column({
       {topk && topk.length > 0 ? (
         <div className="mt-7 space-y-2">
           <div className="mb-2 flex items-baseline gap-2 font-serif text-[0.65rem] italic text-slate-500">
-            <span>next token</span>
+            <span>most likely next word</span>
             <span className="block h-px flex-1 bg-rule" />
             <span className="font-mono not-italic">
               top {Math.min(5, topk.length)}
@@ -328,25 +352,25 @@ function Column({
           {topk.slice(0, 5).map((row, i) => (
             <div
               key={`${label}-${i}-${row.token}`}
-              className="grid grid-cols-[minmax(0,1fr)_3.5rem_3rem] items-center gap-3 text-xs"
+              className="grid grid-cols-[4.5rem_minmax(0,1fr)_2.5rem] items-center gap-3 text-xs"
               style={{
                 animation: `reveal 380ms ${revealDelay + 200 + i * 50}ms ease-out backwards`,
               }}
+              title={`${describeToken(row.token)} · ${(row.prob * 100).toFixed(1)}%`}
             >
-              <div className="flex items-center gap-2 min-w-0">
-                <span
-                  className={"block h-[2px] " + accentBg}
-                  style={{
-                    width: `${Math.max(3, row.prob * 100)}%`,
-                    minWidth: "3%",
-                  }}
-                />
-              </div>
               <span className="truncate font-mono text-slate-200">
                 {displayToken(row.token)}
               </span>
-              <span className="text-right font-mono text-slate-500 tabular-nums">
-                {row.prob.toFixed(3)}
+              <span className="relative block h-1.5">
+                <span
+                  className={
+                    "absolute inset-y-0 left-0 rounded-r-[3px] " + accentBg
+                  }
+                  style={{ width: `max(2px, ${row.prob * 100}%)` }}
+                />
+              </span>
+              <span className="text-right font-mono tabular-nums text-slate-400">
+                {formatPercent(row.prob)}
               </span>
             </div>
           ))}
@@ -354,15 +378,4 @@ function Column({
       ) : null}
     </div>
   );
-}
-
-function Generation({ text }: { text: string }) {
-  // Strip GPT-2's BOS token if the model echoed it; show whitespace honestly.
-  const cleaned = text.replace(/^<\|endoftext\|>/, "").trimStart();
-  return <span className="whitespace-pre-wrap">{cleaned}</span>;
-}
-
-function displayToken(t: string): string {
-  // GPT-2 BPE: leading space encoded as 'Ġ', newline as 'Ċ'. Render visibly.
-  return t.replace(/^Ġ/, "·").replace(/Ċ/g, "⏎").replace(/^\s$/, "·");
 }

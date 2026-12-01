@@ -68,6 +68,15 @@ export interface AttentionResponse {
   pattern: number[][];
 }
 
+/** Every head's pattern for one prompt: patterns[layer][head][query][key]. */
+export interface AttentionHeadsResponse {
+  prompt: string;
+  tokens: string[];
+  n_layers?: number;
+  n_heads?: number;
+  patterns: number[][][][];
+}
+
 export interface GradientNorm {
   token: string;
   norm: number;
@@ -407,6 +416,33 @@ export function getAttention(
   head: number,
 ): Promise<AttentionResponse> {
   return postJson<AttentionResponse>("/attention", { prompt, layer, head });
+}
+
+/** POST /attention-heads — every layer and head, from one forward pass. */
+export function getAttentionHeads(
+  prompt: string,
+): Promise<AttentionHeadsResponse> {
+  return postJson<AttentionHeadsResponse>("/attention-heads", { prompt });
+}
+
+/** The route `getAttentionHeads` needs. Backends deployed before it lack it. */
+export const ALL_HEADS_ROUTE = "/attention-heads";
+
+/**
+ * GET /openapi.json — the routes the connected backend actually has.
+ *
+ * The backend is deployed by hand and can be older than this page. Asking
+ * for its route list says ahead of time which requests it can answer, and
+ * sends nothing of the visitor's, so it needs no disclosure prompt. Trying a
+ * route to find out would send the prompt to a server that then answers 404.
+ */
+export async function getBackendRoutes(): Promise<string[]> {
+  const doc = await fetchJson<{ paths?: Record<string, unknown> }>(
+    `${API_BASE}/openapi.json`,
+    undefined,
+    20_000,
+  );
+  return Object.keys(doc.paths ?? {});
 }
 
 /** POST /gradients — Compute gradient norms w.r.t. a target token. */

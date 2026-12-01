@@ -93,10 +93,10 @@ export default function WelcomeDeck() {
         language model is normally a black box: text goes in, text comes out.
         Mechanistic interpretability is the practice of opening it — reading the
         numbers passing between its layers to work out <em>why</em> it said what
-        it said. <span className="whitespace-nowrap">GPT-2</span> generation and
-        attention run in this tab. For a server
-        analysis, you can review the destination and the fields it needs before
-        deciding whether to send them.
+        it said. <span className="whitespace-nowrap">GPT-2</span> generation
+        runs in this tab. Everything that looks inside the model is a server
+        analysis: you can review the destination and the fields it needs
+        before deciding whether to send them.
       </p>
 
       <p className="mt-5 font-serif text-[1.05rem] italic leading-[1.7] text-slate-300 sm:text-[1.1rem]">
@@ -127,7 +127,7 @@ export default function WelcomeDeck() {
         <Step n="i" body="Type a prompt in §I and click generate." />
         <Step
           n="ii"
-          body="The dashboard lights up. §III shows which attention heads attended to what; §IV shows what the model would have said at each layer."
+          body="Then read the inside. §III shows where each attention head looks; §IV shows what the model would have said had it stopped at each layer."
         />
         <Step
           n="iii"

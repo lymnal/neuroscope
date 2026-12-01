@@ -1,6 +1,15 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useAnalysisStore } from "@/store/analysisStore";
 import BackendLine from "./BackendLine";
+import type { GradientNorm } from "@/lib/api";
+import {
+  describeToken,
+  displayToken,
+  formatPercent,
+  isMarkerToken,
+  listWithAnd,
+  nameToken,
+} from "@/lib/viz";
 
 interface TokenImportanceProps {
   prompt: string;
@@ -30,24 +39,17 @@ export default function TokenImportance({ prompt }: TokenImportanceProps) {
 
   const backendOk = backendStatus === "connected";
 
-  // Top-3 tokens for the inline summary line.
-  const topThree = gradientResult
-    ? [...gradientResult.gradient_norms]
-        .sort((a, b) => b.normalized - a.normalized)
-        .slice(0, 3)
-    : null;
-
   return (
     <div className="relative overflow-hidden border border-rule bg-paper">
       <div className="atmosphere" />
-      <div className="relative p-8 sm:p-10">
+      <div className="relative p-6 sm:p-10">
         <header className="mb-6">
           <h3 className="label-caps text-graphite">Token Importance</h3>
           <p className="mt-1 font-serif text-xs italic text-slate-500">
-            ∂(target probability)/∂(input embedding) — L2 norm per position
+            how hard each word of the prompt pulls on the chance of the target
+            word
           </p>
         </header>
-
 
         <div className="mb-6 flex flex-wrap items-baseline gap-x-4 gap-y-3 border-b border-rule pb-5">
           <label className="label-caps text-slate-500">target token</label>
@@ -84,54 +86,10 @@ export default function TokenImportance({ prompt }: TokenImportanceProps) {
         )}
 
         {!isLoading && gradientResult !== null && (
-          <>
-            <div className="flex flex-wrap gap-x-2 gap-y-2">
-              {gradientResult.gradient_norms.map((entry, i) => {
-                const heat = entry.normalized;
-                const tone = Math.max(0.06, heat);
-                return (
-                  <span
-                    key={i}
-                    className="relative inline-flex items-center font-mono text-base"
-                    style={{
-                      color: heat > 0.55 ? "#ffffff" : "#9da3b8",
-                    }}
-                    title={`${entry.token} · ∂L=${entry.norm.toFixed(4)}`}
-                  >
-                    <span
-                      className="absolute inset-0 -z-[1] rounded-sm"
-                      style={{
-                        background: `rgba(189, 73, 49, ${tone})`,
-                      }}
-                      aria-hidden
-                    />
-                    <span className="relative px-1.5 py-0.5">
-                      {entry.token.replace(/^Ġ/, " ").replace(/^Ċ/, "⏎")}
-                    </span>
-                  </span>
-                );
-              })}
-            </div>
-
-            {topThree && topThree.length > 0 && (
-              <p className="mt-6 border-t border-rule pt-4 font-serif text-xs italic text-slate-500">
-                most susceptible to perturbation:{" "}
-                {topThree.map((t, i) => (
-                  <span key={i}>
-                    {i > 0 && (
-                      <span className="not-italic text-slate-700"> · </span>
-                    )}
-                    <span className="not-italic font-mono text-vermillion-light">
-                      {t.token.replace(/^Ġ/, "·")}
-                    </span>{" "}
-                    <span className="not-italic font-mono text-slate-500 tabular-nums">
-                      ({t.normalized.toFixed(2)})
-                    </span>
-                  </span>
-                ))}
-              </p>
-            )}
-          </>
+          <ImportanceChart
+            entries={gradientResult.gradient_norms}
+            target={gradientResult.target_token}
+          />
         )}
 
         {!isLoading &&
@@ -144,6 +102,130 @@ export default function TokenImportance({ prompt }: TokenImportanceProps) {
             </p>
           )}
       </div>
+    </div>
+  );
+}
+
+/** How many of the tallest bars are picked out. */
+const HIGHLIGHTED = 3;
+/** Up to this many words, every bar carries its figure; past it, only the
+ *  highlighted ones do and the rest show theirs on hover. */
+const LABEL_ALL_UP_TO = 12;
+
+/**
+ * The prompt as a row of words, each under a bar for its influence.
+ *
+ * This was a row of chips whose red background got stronger with influence.
+ * Shade is a poor carrier for size: on the default prompt the first and
+ * second words differ by almost half and looked alike. A bar's height can be
+ * compared at a glance, the words still read left to right as the sentence,
+ * and the three that matter most are the only ones in colour.
+ */
+function ImportanceChart({
+  entries,
+  target,
+}: {
+  entries: GradientNorm[];
+  target: string;
+}) {
+  const top = useMemo(() => {
+    const ranked = entries
+      .map((entry, index) => ({ ...entry, index }))
+      .filter((entry) => entry.normalized > 0)
+      .sort((a, b) => b.normalized - a.normalized)
+      .slice(0, HIGHLIGHTED);
+    return { ranked, indices: new Set(ranked.map((entry) => entry.index)) };
+  }, [entries]);
+
+  const labelAll = entries.length <= LABEL_ALL_UP_TO;
+
+  return (
+    <div>
+      {top.ranked.length > 0 ? (
+        <p className="mb-7 max-w-[66ch] font-serif text-[0.95rem] leading-relaxed text-slate-300">
+          The chance of{" "}
+          <span
+            className="font-mono text-[0.9em] text-graphite"
+            title={describeToken(target)}
+          >
+            {displayToken(target)}
+          </span>{" "}
+          coming next is most sensitive to{" "}
+          {listWithAnd(top.ranked.map((entry) => nameToken(entry.token)))}.
+          Nudging those words would move the prediction the most.
+        </p>
+      ) : null}
+
+      <ol className="flex flex-wrap items-end gap-x-1 gap-y-4">
+        {entries.map((entry, i) => {
+          const highlighted = top.indices.has(i);
+          const share = Math.max(0, Math.min(1, entry.normalized));
+          return (
+            <li
+              key={i}
+              className="group flex min-w-[2.25rem] flex-col items-center px-1"
+              title={`${describeToken(entry.token)} · ${formatPercent(share)} of the tallest · gradient norm ${entry.norm.toFixed(4)}`}
+            >
+              {/* The figure rides on the tip of its bar, so a short bar's
+                  number is not left hanging far above it. */}
+              <span className="flex h-24 w-full flex-col items-center justify-end border-b border-rule sm:h-28">
+                <span
+                  className={
+                    "mb-1 font-mono text-[0.65rem] leading-4 tabular-nums transition-opacity " +
+                    (highlighted
+                      ? "text-slate-200"
+                      : labelAll
+                        ? "text-slate-500"
+                        : "text-slate-400 opacity-0 group-hover:opacity-100")
+                  }
+                >
+                  {formatPercent(share)}
+                </span>
+                <span
+                  className={
+                    "block w-4 flex-shrink-0 rounded-t-[4px] " +
+                    (highlighted ? "bg-vermillion" : "bg-slate-600")
+                  }
+                  style={{
+                    height: `max(2px, calc((100% - 1.25rem) * ${share.toFixed(4)}))`,
+                  }}
+                />
+              </span>
+              <span
+                className={
+                  "mt-2 whitespace-nowrap text-sm " +
+                  (isMarkerToken(entry.token)
+                    ? "font-serif italic text-slate-500"
+                    : highlighted
+                      ? "font-mono text-graphite"
+                      : "font-mono text-slate-400")
+                }
+              >
+                {displayToken(entry.token)}
+              </span>
+            </li>
+          );
+        })}
+      </ol>
+
+      <p className="mt-6 flex flex-wrap items-center gap-x-6 gap-y-1 border-t border-rule pt-4 font-serif text-xs italic text-slate-500">
+        <span className="inline-flex items-center gap-2">
+          <span className="h-3 w-2 rounded-t-[3px] bg-vermillion" aria-hidden />
+          the {top.ranked.length === 1 ? "word" : `${top.ranked.length} words`}{" "}
+          that pull hardest
+        </span>
+        <span className="inline-flex items-center gap-2">
+          <span className="h-3 w-2 rounded-t-[3px] bg-slate-600" aria-hidden />
+          the rest
+        </span>
+        <span>
+          height is relative to the tallest bar
+          {labelAll ? "" : "; hover a word for its figure"}
+        </span>
+        <span className="not-italic font-mono text-[0.65rem] text-slate-600">
+          ‖∂ log p(target) / ∂ embedding‖₂ per position
+        </span>
+      </p>
     </div>
   );
 }

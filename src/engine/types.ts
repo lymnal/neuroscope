@@ -73,6 +73,8 @@ export interface GenerationResult {
   tokens: string[];
   /** All token IDs */
   tokenIds: number[];
+  /** How many of those the model wrote; the rest are the prompt. */
+  newTokenCount?: number;
   /** Hidden states per layer (if requested) */
   hiddenStates?: TensorWithMetadata[];
   /** Attention weights per layer (if requested) */

@@ -35,6 +35,29 @@ describe("server analysis disclosure", () => {
     expect(confirm.mock.invocationCallOrder[0]).toBeLessThan(fetch.mock.invocationCallOrder[0]);
   });
 
+  it("asks before reading attention, and names the one field it sends", async () => {
+    const { api, confirm, fetch } = await setup(true);
+    await api.getAttentionHeads("fictional input");
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(confirm.mock.calls.flat().join(" ")).toContain("Request fields: prompt.");
+    expect(fetch).toHaveBeenCalledWith("https://analysis.example/api/attention-heads", expect.objectContaining({
+      method: "POST", body: JSON.stringify({ prompt: "fictional input" }), redirect: "error",
+    }));
+  });
+
+  it("finds out what the backend can answer without sending anything of the visitor's", async () => {
+    const { api, confirm, fetch } = await setup(true);
+    fetch.mockResolvedValueOnce(new Response(JSON.stringify({ paths: { "/": {}, "/attention-heads": {} } })));
+    await expect(api.getBackendRoutes()).resolves.toEqual(["/", "/attention-heads"]);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledOnce();
+    const [url, init] = fetch.mock.calls[0] as unknown as [string, RequestInit | undefined];
+    expect(url).toBe("https://analysis.example/api/openapi.json");
+    // A plain GET: no body, so no prompt.
+    expect(init?.method).toBeUndefined();
+    expect(init?.body).toBeUndefined();
+  });
+
   it("checks again for each send and leaves model loading prompt-free", async () => {
     const { api, confirm, fetch } = await setup(true);
     await api.loadModel("gpt2-small");
