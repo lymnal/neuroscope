@@ -55,7 +55,8 @@ def _words(n: int) -> str:
 
 
 @pytest.mark.parametrize(
-    "endpoint", ["/logit-lens", "/pca-trajectories", "/attention", "/gradients"]
+    "endpoint",
+    ["/logit-lens", "/pca-trajectories", "/attention", "/attention-heads", "/gradients"],
 )
 def test_prompt_longer_than_the_context_window_is_a_422(client, model, endpoint):
     # Well under MAX_PROMPT_CHARS, well over the model's n_ctx in tokens.

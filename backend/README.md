@@ -21,6 +21,7 @@ Exposes activation-extraction endpoints (logit lens, attention patterns, gradien
 | `POST /load` | Load a model from the allowlist (default: `gpt2-small`) |
 | `POST /logit-lens` | Layer-by-layer next-token predictions |
 | `POST /attention` | Attention pattern for a given (layer, head) |
+| `POST /attention-heads` | Attention pattern of every head in every layer for one prompt, in a single response (`patterns[layer][head][from][to]`, rounded to 4 decimals). Capped at `MAX_ATTENTION_VALUES` numbers per response, which is 64 tokens on GPT-2 small; longer prompts get a 422 that names the limit |
 | `POST /gradients` | Token-level gradient magnitudes w.r.t. a target token |
 | `POST /steering-vector` | Difference-of-means vector from contrastive prompts |
 | `POST /generate-steered` | Generation with a steering vector injected at a layer |

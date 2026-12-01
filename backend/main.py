@@ -264,6 +264,10 @@ MAX_BENCH_PROMPTS = 200
 # 12x12 GPT-2 head grid or a 12-layer x 21-position resid grid, while keeping
 # the worst-case request bounded on the free CPU tier.
 MAX_PATCH_RUNS = 256
+# `/attention-heads` returns n_layers * n_heads * seq^2 weights. 600,000 allows
+# a 64-token prompt on GPT-2 small (144 heads), about 4 MB of JSON, and scales
+# the token limit down for models with more heads.
+MAX_ATTENTION_VALUES = 600_000
 
 # The model is one shared, stateful object: hooks are installed on it for the
 # duration of a forward pass and torch's RNG is reseeded per generation. Two
@@ -373,6 +377,36 @@ def _validate_fits_context(
         )
 
 
+def _max_attention_tokens() -> int:
+    """Longest prompt, in tokens, `/attention-heads` answers for on this model."""
+    m = model.get_model()
+    per_position_pair = m.cfg.n_layers * m.cfg.n_heads
+    return max(1, math.isqrt(MAX_ATTENTION_VALUES // per_position_pair))
+
+
+def _validate_attention_size(prompt: str) -> None:
+    """
+    Bound the all-heads attention response.
+
+    Every head's pattern is seq x seq, so the response holds
+    n_layers * n_heads * seq^2 numbers: a prompt that merely fits GPT-2's
+    1,024-token window would come back as 151 million of them. The limit is
+    stated in tokens for the loaded model so the message says what to shorten.
+    """
+    m = model.get_model()
+    n_tokens = int(m.to_tokens(prompt, truncate=False).shape[-1])
+    limit = _max_attention_tokens()
+    if n_tokens > limit:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"prompt is {n_tokens} tokens; attention for every head at once "
+                f"is limited to {limit} tokens on this model. Shorten the "
+                f"prompt, or ask /attention for one head at a time"
+            ),
+        )
+
+
 def _validate_vector(vector: Sequence[float], field: str) -> None:
     """
     A steering/ablation vector must have exactly d_model finite entries.
@@ -445,6 +479,23 @@ def attention_pattern(req: AttentionRequest):
         _validate_head(req.head)
         _validate_fits_context(req.prompt)
         return research.get_attention_pattern(req.prompt, req.layer, req.head)
+    except RuntimeError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/attention-heads")
+@_serialized
+def attention_all_heads(req: PromptRequest):
+    """
+    Attention weights for every layer and head, from one forward pass.
+
+    The page's head grid needs all of them; asking `/attention` once per head
+    costs a forward pass each (144 on GPT-2 small).
+    """
+    try:
+        _validate_fits_context(req.prompt)
+        _validate_attention_size(req.prompt)
+        return research.get_all_attention_patterns(req.prompt)
     except RuntimeError as e:
         raise HTTPException(status_code=400, detail=str(e))
 

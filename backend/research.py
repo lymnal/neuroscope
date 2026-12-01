@@ -218,6 +218,49 @@ def get_attention_pattern(prompt: str, layer: int, head: int) -> Dict[str, Any]:
     }
 
 
+# Decimal places kept per attention weight in the all-heads response. The page
+# draws these as shades and whole percentages; four places is finer than
+# either, and it cuts the response to about a third of full float precision.
+ATTENTION_DECIMALS = 4
+
+
+def get_all_attention_patterns(prompt: str) -> Dict[str, Any]:
+    """
+    Attention weights for every head in the model, from one forward pass.
+
+    `get_attention_pattern` answers for a single head, so a grid of all of
+    them (144 on GPT-2 small) took one request, and one full forward pass,
+    per head. The cache from a single pass already holds every layer's
+    pattern; this returns them together.
+
+    patterns[layer][head][i][j] is how much token i attends to token j. The
+    size grows as n_layers * n_heads * seq^2, so the endpoint bounds the
+    prompt length before calling this (see main.MAX_ATTENTION_VALUES).
+    """
+    model = get_model()
+    tokens, logits, cache = run_with_cache(prompt)
+
+    patterns = []
+    for layer in range(model.cfg.n_layers):
+        # [batch, n_heads, seq, seq] -> [n_heads, seq, seq]
+        layer_pattern = cache[f"blocks.{layer}.attn.hook_pattern"][0]
+        # .double() before rounding: a float32 rounded to four places prints
+        # as 0.12340000271797180 once it becomes a Python float, which
+        # defeats the point of rounding.
+        patterns.append(
+            torch.round(layer_pattern.detach().float().cpu().double(),
+                        decimals=ATTENTION_DECIMALS).tolist()
+        )
+
+    return {
+        "prompt": prompt,
+        "tokens": tokens,
+        "n_layers": model.cfg.n_layers,
+        "n_heads": model.cfg.n_heads,
+        "patterns": patterns,
+    }
+
+
 # -----------------------------------------------------------------------------
 # Gradient Analysis (Token Susceptibility)
 # -----------------------------------------------------------------------------
