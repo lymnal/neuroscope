@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useAnalysisStore } from "@/store/analysisStore";
+import BackendLine from "./BackendLine";
 
 interface TokenImportanceProps {
   prompt: string;
@@ -47,11 +48,6 @@ export default function TokenImportance({ prompt }: TokenImportanceProps) {
           </p>
         </header>
 
-        {!backendOk && (
-          <p className="mb-6 font-serif italic text-sm text-vermillion-light">
-            backend unreachable
-          </p>
-        )}
 
         <div className="mb-6 flex flex-wrap items-baseline gap-x-4 gap-y-3 border-b border-rule pb-5">
           <label className="label-caps text-slate-500">target token</label>
@@ -68,7 +64,7 @@ export default function TokenImportance({ prompt }: TokenImportanceProps) {
             disabled={
               isLoading || !targetToken.trim() || !prompt.trim() || !backendOk
             }
-            className="group inline-flex items-center gap-2 font-display text-sm italic text-vermillion-light transition-colors hover:text-vermillion-light/90 disabled:cursor-not-allowed disabled:text-slate-700"
+            className="group inline-flex items-center gap-2 font-display text-sm italic text-vermillion-light transition-colors hover:text-vermillion-light/90 disabled:cursor-not-allowed disabled:text-slate-500"
           >
             <span className="text-base leading-none" aria-hidden>
               ↪
@@ -79,11 +75,7 @@ export default function TokenImportance({ prompt }: TokenImportanceProps) {
           </button>
         </div>
 
-        {backendError && (
-          <p className="mb-4 font-serif italic text-sm text-vermillion-light">
-            {backendError}
-          </p>
-        )}
+        <BackendLine ok={backendOk} error={backendError} />
 
         {isLoading && (
           <p className="font-serif italic text-slate-500">
@@ -146,7 +138,7 @@ export default function TokenImportance({ prompt }: TokenImportanceProps) {
           gradientResult === null &&
           !backendError &&
           backendOk && (
-            <p className="font-serif italic text-slate-700">
+            <p className="font-serif italic text-slate-500">
               enter a target token to see which input positions most influence
               it
             </p>

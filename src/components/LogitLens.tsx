@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { useAnalysisStore } from "@/store/analysisStore";
+import BackendLine from "./BackendLine";
 import type { LogitLensResponse } from "@/lib/api";
 
 interface LogitLensProps {
@@ -63,7 +64,7 @@ export default function LogitLens({ prompt }: LogitLensProps) {
             type="button"
             disabled={isLoading || !backendOk || !prompt.trim()}
             onClick={handleRun}
-            className="group inline-flex items-center gap-2 font-display text-sm italic text-cerulean-light transition-colors hover:text-cerulean-light/90 disabled:cursor-not-allowed disabled:text-slate-700"
+            className="group inline-flex items-center gap-2 font-display text-sm italic text-cerulean-light transition-colors hover:text-cerulean-light/90 disabled:cursor-not-allowed disabled:text-slate-500"
           >
             <span className="text-base leading-none" aria-hidden>
               ↪
@@ -74,16 +75,7 @@ export default function LogitLens({ prompt }: LogitLensProps) {
           </button>
         </header>
 
-        {!backendOk && (
-          <p className="mb-6 font-serif italic text-sm text-vermillion-light">
-            backend unreachable
-          </p>
-        )}
-        {backendError && (
-          <p className="mb-6 font-serif italic text-sm text-vermillion-light">
-            {backendError}
-          </p>
-        )}
+        <BackendLine ok={backendOk} error={backendError} />
 
         {isLoading && (
           <p className="font-serif italic text-slate-500">
@@ -167,7 +159,7 @@ export default function LogitLens({ prompt }: LogitLensProps) {
         )}
 
         {!isLoading && !logitLensResult && backendOk && (
-          <p className="font-serif italic text-slate-700">
+          <p className="font-serif italic text-slate-500">
             run the lens to see predictions stratified by layer
           </p>
         )}

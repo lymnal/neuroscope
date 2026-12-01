@@ -141,7 +141,7 @@ export default function AblationHero({
           type="button"
           onClick={onAblate}
           disabled={isAblating || disabled || !prompt.trim()}
-          className="group inline-flex items-center gap-2 font-display text-sm tracking-wide text-vermillion-light transition-colors hover:text-vermillion-light/90 disabled:cursor-not-allowed disabled:text-slate-700"
+          className="group inline-flex items-center gap-2 font-display text-sm tracking-wide text-vermillion-light transition-colors hover:text-vermillion-light/90 disabled:cursor-not-allowed disabled:text-slate-500"
         >
           <span className="text-base leading-none" aria-hidden>
             ↪
@@ -309,7 +309,7 @@ function Column({
         ) : text ? (
           <Generation text={text} />
         ) : (
-          <span className="text-slate-700 italic font-serif">
+          <span className="text-slate-500 italic font-serif">
             run an ablation to see the generation
           </span>
         )}

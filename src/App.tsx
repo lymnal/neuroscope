@@ -440,7 +440,9 @@ function Masthead({ modelStatus, backendStatus, backendModel }: MastheadProps) {
               ? "good"
               : modelStatus === "loading"
                 ? "pending"
-                : "down"
+                : modelStatus === "error"
+                  ? "down"
+                  : "idle"
           }
           detail={
             modelStatus === "ready"
@@ -602,15 +604,21 @@ function StatusInline({
   detail,
 }: {
   label: string;
-  status: "good" | "pending" | "down";
+  /** "idle" is a state nobody has to worry about: nothing asked for yet. */
+  status: "good" | "pending" | "down" | "idle";
   detail: string;
 }) {
+  // Red is kept for things that went wrong. "Not loaded" is how every visit
+  // starts, and a red dot beside it told first-time visitors the page was
+  // broken before they had done anything.
   const dotColor =
     status === "good"
       ? "bg-emerald-400"
       : status === "pending"
         ? "bg-amber-400 animate-pulse"
-        : "bg-vermillion";
+        : status === "idle"
+          ? "bg-slate-600"
+          : "bg-vermillion";
   return (
     <div className="flex items-baseline gap-3">
       <span
@@ -675,8 +683,8 @@ function Section({
         />
       ) : null}
       {blockedBy ? (
-        <p className="mb-8 ml-9 font-mono text-xs uppercase tracking-[0.18em] text-slate-600">
-          <span className="text-slate-500">needs first ·</span> {blockedBy}
+        <p className="mb-8 ml-9 font-mono text-xs uppercase tracking-[0.18em] text-slate-500">
+          <span className="text-slate-400">needs first ·</span> {blockedBy}
         </p>
       ) : null}
       {/* Per-section rather than per-app: a throw in the attention heatmap
@@ -733,7 +741,7 @@ function PrimaryAction({
       type="button"
       onClick={onClick}
       disabled={disabled}
-      className="group inline-flex items-center gap-2 font-display text-base italic text-vermillion-light transition-colors hover:text-vermillion-light/90 disabled:cursor-not-allowed disabled:text-slate-700"
+      className="group inline-flex items-center gap-2 font-display text-base italic text-vermillion-light transition-colors hover:text-vermillion-light/90 disabled:cursor-not-allowed disabled:text-slate-500"
     >
       <span className="text-lg leading-none" aria-hidden>
         {loading ? "·" : "↪"}
@@ -766,7 +774,7 @@ function GenerationView({
         </div>
         <p className="font-mono text-base leading-relaxed text-graphite">
           {text || (
-            <span className="italic font-serif text-slate-700">
+            <span className="italic font-serif text-slate-500">
               awaiting inference
             </span>
           )}
@@ -789,7 +797,7 @@ function GenerationView({
             <Stat k="total memory" v={`${stats.totalMB} MB`} />
           </dl>
         ) : (
-          <p className="font-serif italic text-slate-700">
+          <p className="font-serif italic text-slate-500">
             run inference to capture activations
           </p>
         )}

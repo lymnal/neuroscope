@@ -65,7 +65,7 @@ export default function AttentionHeatmap() {
         </div>
 
         {attentions === null || matrix === null ? (
-          <p className="font-serif italic text-slate-700">
+          <p className="font-serif italic text-slate-500">
             run inference with attention capture to view the heatmap
           </p>
         ) : (

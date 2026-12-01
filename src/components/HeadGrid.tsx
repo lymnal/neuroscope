@@ -75,7 +75,7 @@ export default function HeadGrid() {
         </header>
 
         {headGrid === null ? (
-          <p className="font-serif italic text-slate-700">
+          <p className="font-serif italic text-slate-500">
             run inference with attention capture to view head classifications
           </p>
         ) : (

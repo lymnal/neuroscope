@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useAnalysisStore } from "@/store/analysisStore";
+import BackendLine from "./BackendLine";
 import AblationHero from "@/components/AblationHero";
 
 interface SteeringPanelProps {
@@ -81,22 +82,12 @@ export default function SteeringPanel({ prompt }: SteeringPanelProps) {
     <div className="relative overflow-hidden border border-rule bg-paper">
       <div className="atmosphere" />
       <div className="relative p-8 sm:p-10">
-        {!backendOk && (
-          <p className="mb-6 font-serif italic text-sm text-vermillion-light">
-            backend unreachable — start it locally or point VITE_API_BASE at a
-            deployed instance.
-          </p>
-        )}
-        {backendError && (
-          <p className="mb-6 font-serif italic text-sm text-vermillion-light">
-            {backendError}
-          </p>
-        )}
+        <BackendLine ok={backendOk} error={backendError} />
 
         {/* ─── ACT I — Contrastive Pairs ─────────────────── */}
         <Movement label="Pairs" caption="contrastive prompts">
           {contrastivePairs === null ? (
-            <p className="font-serif italic text-slate-700">loading pairs…</p>
+            <p className="font-serif italic text-slate-500">loading pairs…</p>
           ) : (
             <div className="overflow-hidden">
               <table className="w-full font-mono text-[0.825rem]">
@@ -306,7 +297,7 @@ function EditorialButton({
       type="button"
       onClick={onClick}
       disabled={disabled}
-      className={`group inline-flex items-center gap-2 font-display text-sm italic transition-colors disabled:cursor-not-allowed disabled:text-slate-700 ${cls}`}
+      className={`group inline-flex items-center gap-2 font-display text-sm italic transition-colors disabled:cursor-not-allowed disabled:text-slate-500 ${cls}`}
     >
       <span className="text-base leading-none" aria-hidden>
         ↪

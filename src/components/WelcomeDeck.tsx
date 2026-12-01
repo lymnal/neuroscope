@@ -5,9 +5,14 @@ const STORAGE_KEY = "neuroscope-onboarded";
 /**
  * Editorial deck below the masthead and above Section I.
  *
- * Sets context for first-time visitors in two paragraphs of italic
- * Newsreader: one paragraph framing the project, one paragraph routing
- * the reader through a concrete first experiment.
+ * Sets context for first-time visitors: two paragraphs of italic Newsreader
+ * framing the project, the result so far beside them, and a four-step
+ * itinerary underneath.
+ *
+ * Layout. On a wide screen the prose and the result sit in two columns. Run
+ * as one full-width column they set at about 190 characters a line, three
+ * times a comfortable measure, and the first screen read as a wall of
+ * italic. On a narrow screen everything stacks in reading order.
  *
  * A drop-cap on the opening word is the single visual flourish; it
  * fades + scales in over 480ms on first paint.
@@ -68,6 +73,8 @@ export default function WelcomeDeck() {
 
   return (
     <aside className="mb-16 border-y border-rule py-8 sm:py-10">
+      <div className="grid gap-x-14 gap-y-9 lg:grid-cols-[minmax(0,1.05fr)_minmax(0,1fr)] xl:gap-x-20">
+      <div>
       <p
         className="font-serif text-[1.05rem] italic leading-[1.7] text-slate-300 sm:text-[1.1rem]"
         style={{ animation: "reveal 600ms ease-out backwards" }}
@@ -86,7 +93,8 @@ export default function WelcomeDeck() {
         language model is normally a black box: text goes in, text comes out.
         Mechanistic interpretability is the practice of opening it — reading the
         numbers passing between its layers to work out <em>why</em> it said what
-        it said. GPT-2 generation and attention run in this tab. For a server
+        it said. <span className="whitespace-nowrap">GPT-2</span> generation and
+        attention run in this tab. For a server
         analysis, you can review the destination and the fields it needs before
         deciding whether to send them.
       </p>
@@ -98,14 +106,22 @@ export default function WelcomeDeck() {
         refusing?&rdquo; — it asks whether the model still <em>knows</em> the
         request was harmful. Stopping the refusal and removing the knowledge are
         different things, and the test is built to tell them apart. What the
-        first run showed, and the flaw found in it since, are stated plainly
-        below.
+        first run showed, and the flaw found in it since, are set out under
+        &ldquo;The result so far&rdquo;.
       </p>
+      </div>
 
       <FindingCallout />
+      </div>
 
+      <p
+        className="label-caps mt-10 border-t border-rule/70 pt-7 text-slate-500"
+        style={{ animation: "reveal 600ms 200ms ease-out backwards" }}
+      >
+        A first reading, in four steps
+      </p>
       <ol
-        className="mt-7 space-y-3 font-serif text-[0.95rem] italic leading-relaxed text-slate-400 sm:text-[1rem]"
+        className="mt-4 grid gap-x-14 gap-y-4 font-serif text-[0.95rem] italic leading-relaxed text-slate-400 sm:grid-cols-2 sm:text-[1rem] xl:gap-x-20"
         style={{ animation: "reveal 600ms 220ms ease-out backwards" }}
       >
         <Step n="i" body="Type a prompt in §I and click generate." />
@@ -124,7 +140,7 @@ export default function WelcomeDeck() {
       </ol>
 
       <p
-        className="mt-6 font-serif text-xs italic text-slate-500"
+        className="mt-8 font-serif text-xs italic text-slate-500"
         style={{ animation: "reveal 600ms 360ms ease-out backwards" }}
       >
         <span className="not-italic mr-1 text-slate-700">·</span>
@@ -189,7 +205,10 @@ export const FINDING_DESCRIBES_RUN = {
  */
 function FindingCallout() {
   return (
-    <div className="mt-7 border-l-2 border-vermillion/60 py-1 pl-5">
+    <div
+      className="self-start border-l-2 border-vermillion/60 py-1 pl-5 lg:mt-1.5"
+      style={{ animation: "reveal 600ms 120ms ease-out backwards" }}
+    >
       <p className="label-caps text-vermillion">The result so far</p>
       <p className="mt-2 font-serif text-[1.02rem] leading-[1.65] text-slate-300">
         Across all six techniques on Llama-3.2-1B,{" "}
