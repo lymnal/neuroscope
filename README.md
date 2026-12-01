@@ -9,8 +9,8 @@
 
 ![NeuroScope](docs/assets/hero.png)
 
-GPT-2 generation and attention (§I–III) process your prompt in your browser, in
-WebAssembly. Logit lens, gradients, steering, ablation and live benchmark runs use
+GPT-2 generation (§I–II) processes your prompt in your browser, in WebAssembly.
+Attention, logit lens, gradients, steering, ablation and live benchmark runs use
 the configured analysis server. Each analysis shows its destination and request
 fields before you send it. Cancel to keep working locally. Viewing the cached
 benchmark results does not submit any prompts.
@@ -91,9 +91,9 @@ I'm building this while teaching myself mechanistic interpretability. The 2024�
 
 ## Run locally
 
-The frontend alone is enough for in-browser generation, attention, and the
-cached bench. The server-side panels (logit lens, gradients, steering,
-ablation, patching) need a backend: on localhost the page looks for one at
+The frontend alone is enough for in-browser generation and the cached bench.
+The server-side panels (attention, logit lens, gradients, steering, ablation,
+patching) need a backend: on localhost the page looks for one at
 `http://localhost:8000`.
 
 ```bash
