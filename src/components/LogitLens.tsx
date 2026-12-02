@@ -111,7 +111,11 @@ function LensLadder({
     const finalToken = last?.top_k[0]?.token ?? null;
     return {
       answer: finalToken,
-      story: finalToken === null ? null : lensStory(predictions, finalToken),
+      story: finalToken === null ? null : lensStory(
+              predictions,
+              finalToken,
+              predictions[0]?.layer === "Embed" ? 1 : 0,
+            ),
     };
   }, [predictions]);
 

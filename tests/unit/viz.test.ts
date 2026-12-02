@@ -199,6 +199,16 @@ describe("lensStory", () => {
     expect(lensStory(layers, " Rome").firstListed).toBe(-1);
     expect(lensStory(layers, " Rome").settled).toBe(-1);
   });
+  it("does not count the embedding row as something the model was surer of", () => {
+    const layers = [
+      { top_k: [{ token: "destro", prob: 0.74 }] },
+      { top_k: [{ token: " John", prob: 0.3 }] },
+      { top_k: [{ token: " Mary", prob: 0.68 }] },
+    ];
+    expect(lensStory(layers, " Mary").rival).toMatchObject({ token: "destro" });
+    expect(lensStory(layers, " Mary", 1).rival).toBeNull();
+  });
+
 });
 
 describe("headFocus", () => {
