@@ -56,6 +56,11 @@ jobs:
           cache: npm
 
       - run: npm ci
+        env:
+          # Same as CI. onnxruntime-node's install script otherwise downloads a
+          # CUDA build this job never uses, and that download now returns 404,
+          # which failed the deploy of 7975819.
+          ONNXRUNTIME_NODE_INSTALL_CUDA: skip
 
       - name: Build
         env:
