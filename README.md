@@ -9,9 +9,11 @@
 
 ![NeuroScope](docs/assets/hero.png)
 
-The model runs in your tab via WebGPU. Nothing you type is uploaded; the Python
-backend is only used for the analyses that need TransformerLens hooks
-(logit lens, gradients, steering, ablation).
+GPT-2 generation and attention (§I–III) process your prompt in your browser via
+WebGPU. Logit lens, gradients, steering, ablation and live benchmark runs use
+the configured analysis server. Each analysis shows its destination and request
+fields before you send it. Cancel to keep working locally. Viewing the cached
+benchmark results does not submit any prompts.
 
 ## The finding
 

@@ -86,8 +86,9 @@ export default function WelcomeDeck() {
         language model is normally a black box: text goes in, text comes out.
         Mechanistic interpretability is the practice of opening it — reading the
         numbers passing between its layers to work out <em>why</em> it said what
-        it said. This page is a workbench for doing that on GPT-2, live, in this
-        tab. Nothing is uploaded; the model runs on your own machine.
+        it said. GPT-2 generation and attention run in this tab. For a server
+        analysis, you can review the destination and the fields it needs before
+        deciding whether to send them.
       </p>
 
       <p className="mt-5 font-serif text-[1.05rem] italic leading-[1.7] text-slate-300 sm:text-[1.1rem]">

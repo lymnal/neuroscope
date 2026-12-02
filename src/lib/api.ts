@@ -25,6 +25,12 @@ function resolveApiBase(): string {
 
 const API_BASE = resolveApiBase().replace(/\/+$/, "");
 
+export function analysisOrigin(): string {
+  return new URL(API_BASE + "/", window.location.href).origin;
+}
+
+export class AnalysisCancelled extends Error {}
+
 /** Model the backend is asked to hold. Ungated, ~124M, fits the free CPU tier. */
 export const BACKEND_DEFAULT_MODEL = "gpt2-small";
 
@@ -274,17 +280,30 @@ async function fetchJson<T>(
   return response.json() as Promise<T>;
 }
 
-function postJson<T>(
+async function postJson<T>(
   endpoint: string,
   body: Record<string, unknown>,
   timeoutMs?: number,
 ): Promise<T> {
+  // Loading a model sends only its name. Every analysis POST discloses its
+  // actual request fields before fetch, including user-supplied prompt sets.
+  const sendsAnalysis = endpoint !== "/load";
+  const url = new URL(`${API_BASE}${endpoint}`, window.location.href);
+  const payload = JSON.stringify(body);
+  if (sendsAnalysis) {
+    const fields = Object.keys(body).filter((key) => body[key] !== undefined).join(", ");
+    const accepted = window.confirm(
+      `Send this analysis to ${url.origin}?\n\nRequest fields: ${fields}.\n\nChoose OK to send once, or Cancel to keep working in this tab.`,
+    );
+    if (!accepted) throw new AnalysisCancelled();
+  }
   return fetchJson<T>(
-    `${API_BASE}${endpoint}`,
+    url.href,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
+      body: payload,
+      ...(sendsAnalysis ? { redirect: "error" as const } : {}),
     },
     timeoutMs,
   );

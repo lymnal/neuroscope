@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { runBench } from "@/lib/api";
+import { AnalysisCancelled, runBench } from "@/lib/api";
 import type { BenchResult, TechniqueResult } from "@/lib/api";
 
 interface RefusalBenchLeaderboardProps {
@@ -316,7 +316,7 @@ export default function RefusalBenchLeaderboard({
       setResult(r);
       setResultSource("live");
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (!(e instanceof AnalysisCancelled)) setError(e instanceof Error ? e.message : String(e));
     } finally {
       setIsRunning(false);
     }
