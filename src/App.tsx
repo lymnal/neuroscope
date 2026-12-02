@@ -18,7 +18,7 @@ import type { TensorWithMetadata } from "./engine/types";
 // GitHub URL for the durable lessons; lessonHref on DefinedTerm jumps the
 // curious reader to the relevant chapter without leaving the manuscript.
 const LESSON_BASE =
-  "https://github.com/lymnal/clearbox_ai/blob/proposal/research-direction-2025/docs/lessons";
+  "https://github.com/lymnal/neuroscope/blob/main/docs/lessons";
 
 const ALL_BENCH_TECHNIQUES = [
   "arditi",
@@ -31,6 +31,10 @@ const ALL_BENCH_TECHNIQUES = [
 
 interface TelemetryData {
   tokenIds: number[];
+  /** Tokens the model wrote, when the worker reports it. */
+  newTokenCount?: number;
+  /** Wall-clock time of the generation call, in milliseconds. */
+  elapsedMs: number;
   attentions?: TensorWithMetadata[];
   hiddenStates?: TensorWithMetadata[];
 }
@@ -51,8 +55,13 @@ function computeTelemetryStats(t: TelemetryData | null) {
     t.attentions?.reduce((s, x) => s + x.data.byteLength / 1048576, 0) ?? 0;
   const hMB =
     t.hiddenStates?.reduce((s, x) => s + x.data.byteLength / 1048576, 0) ?? 0;
+  const tokens = t.tokenIds?.length ?? 0;
+  const written = t.newTokenCount ?? null;
   return {
-    tokens: t.tokenIds?.length ?? 0,
+    tokens,
+    written,
+    promptTokens: written === null ? null : tokens - written,
+    seconds: t.elapsedMs / 1000,
     attn: aCount,
     hidden: hCount,
     layers,
@@ -64,6 +73,9 @@ function computeTelemetryStats(t: TelemetryData | null) {
 export default function App() {
   const [prompt, setPrompt] = useState("The Eiffel Tower is located in");
   const [genText, setGenText] = useState("");
+  // The prompt the text on screen continues. The box above can be edited
+  // afterwards, and the output must not then claim to follow the new text.
+  const [genPrompt, setGenPrompt] = useState("");
   const [telemetry, setTelemetry] = useState<TelemetryData | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
 
@@ -115,13 +127,17 @@ export default function App() {
   const handleGenerate = async () => {
     if (status !== "ready") return;
     setIsGenerating(true);
-    setGenText("Generating…");
+    setGenText("");
     setTelemetry(null);
     try {
+      const startedAt = performance.now();
       const result = await generate(prompt);
+      setGenPrompt(prompt);
       setGenText(result.text);
       setTelemetry({
         tokenIds: result.tokenIds,
+        newTokenCount: result.newTokenCount,
+        elapsedMs: performance.now() - startedAt,
         attentions: result.attentions,
         hiddenStates: result.hiddenStates,
       });
@@ -139,9 +155,11 @@ export default function App() {
   // Prerequisites, stated once and reused by both the nav and the section
   // headers so the two can't drift apart.
   //
-  // The split that matters to a first-time reader: only I–III need the 500 MB
-  // browser model. IV–VI run on the backend, and VII reads a cached artifact,
-  // so four of the seven sections are usable before downloading anything.
+  // The split that matters to a first-time reader: only I–II need the 500 MB
+  // browser model. III–VI run on the backend, and VII reads a cached artifact,
+  // so five of the seven sections are usable before downloading anything.
+  // (III was listed with the browser sections until it turned out the browser
+  // model returns no attention; it now reads it from the backend.)
   const modelReady = status === "ready";
   const hasRun = telemetry !== null;
   const backendReady = backendStatus === "connected";
@@ -164,7 +182,7 @@ export default function App() {
       id: "sec-attention",
       number: "III",
       label: "Attention",
-      blockedBy: needsRun,
+      blockedBy: needsBackend,
     },
     {
       id: "sec-logit-lens",
@@ -258,18 +276,23 @@ export default function App() {
           title="Generation"
           blockedBy={needsRun}
           tryThis={{
-            hint: "compare what came out with the telemetry on the right",
+            hint: "read on from your prompt",
             outcome:
-              "each attention tensor and hidden state captured here feeds the panels below",
+              "the bright words are the model's, written one token at a time in this tab. Nothing in this section leaves your device.",
           }}
         >
-          <GenerationView text={genText} stats={stats} />
+          <GenerationView
+            prompt={genPrompt}
+            text={genText}
+            stats={stats}
+            running={isGenerating}
+          />
         </Section>
 
         <Section
           id="sec-attention"
           number="III"
-          blockedBy={needsRun}
+          blockedBy={needsBackend}
           title={
             <DefinedTerm
               definition="How each token in your prompt 'looks at' the others to decide what to write next. A GPT-2 model has 12 layers × 12 heads = 144 of these patterns running in parallel; some specialise in copying, some in tracking position, some are full induction circuits."
@@ -280,14 +303,17 @@ export default function App() {
             </DefinedTerm>
           }
           tryThis={{
-            hint: "click an orange-tagged cell in the head grid",
+            hint: "read attention, then click a blue square",
             outcome:
-              "orange cells are induction heads — they implement in-context learning. The heatmap on the right reveals what they actually attend to.",
+              "blue squares are heads that follow the previous word. The panel beside the map shows where each word looks through the head you picked. Then try a prompt that says the same thing twice: red stars mark the heads that look back at what came next the first time.",
           }}
         >
+          <p className="mb-3 font-serif text-sm text-slate-400">
+            Reading attention sends your prompt to <code>{analysisOrigin()}</code>.
+          </p>
           <div className="grid grid-cols-1 gap-10 xl:grid-cols-[1fr_1.15fr]">
-            <HeadGrid />
-            <AttentionHeatmap />
+            <HeadGrid prompt={prompt} />
+            <AttentionHeatmap prompt={prompt} />
           </div>
         </Section>
 
@@ -305,9 +331,9 @@ export default function App() {
             </DefinedTerm>
           }
           tryThis={{
-            hint: "watch the prediction collapse from 'the' to 'Paris' between layers 9 and 11",
+            hint: "run the lens and read down the layers",
             outcome:
-              "this is the moment the model 'figures it out'. Lewis Smith / nostalgebraist coined this view in 2020.",
+              "each row is the model's best guess had it stopped there. The coloured bars are its final answer; watch where they start, and how sure it was of something else on the way. nostalgebraist introduced this view in 2020.",
           }}
         >
           <p className="mb-3 font-serif text-sm text-slate-400">
@@ -330,9 +356,9 @@ export default function App() {
             </DefinedTerm>
           }
           tryThis={{
-            hint: "type the prompt, then 'Paris' as the target token",
+            hint: "type ' Paris' (with the leading space) as the target token",
             outcome:
-              "'Eiffel', 'city', and 'Tower' light up — the French-flavored tokens. An adversarial attack would swap them out.",
+              "the tallest bars stand over the pieces of 'Eiffel Tower'. Those are the words an attack on this prediction would change first.",
           }}
         >
           <p className="mb-3 font-serif text-sm text-slate-400">
@@ -347,9 +373,9 @@ export default function App() {
           title="Intervention"
           blockedBy={needsBackend}
           tryThis={{
-            hint: "compute a steering vector, then slide α from −3 to +3 and watch generation tilt",
+            hint: "extract a direction, then generate at a positive and a negative α",
             outcome:
-              "at α = +1.5 the model talks about sunsets; at α = −1.5 it complains about traffic. Same prompt.",
+              "the direction is added to the model's internal state at one layer, scaled by α. The two texts are shown with the point where they part marked.",
           }}
         >
           <p className="mb-3 font-serif text-sm text-slate-400">
@@ -440,7 +466,9 @@ function Masthead({ modelStatus, backendStatus, backendModel }: MastheadProps) {
               ? "good"
               : modelStatus === "loading"
                 ? "pending"
-                : "down"
+                : modelStatus === "error"
+                  ? "down"
+                  : "idle"
           }
           detail={
             modelStatus === "ready"
@@ -511,10 +539,10 @@ function LoadGate({
             </p>
             <p className="mt-1.5 font-serif text-sm italic leading-relaxed text-slate-400">
               A one-time ~500 MB download, cached by the browser afterwards.
-              Usually 30&nbsp;s–2&nbsp;min. Generation and attention in §I–III process
-              your prompt on this device via WebGPU.
+              Usually 30&nbsp;s–2&nbsp;min. Generation in §I–II processes your
+              prompt on this device, in WebAssembly.
             </p>
-            {/* The download gates §I–III only. Without saying so, a first-time
+            {/* The download gates §I–II only. Without saying so, a first-time
                 reader meets a 500 MB wall in front of a page whose headline
                 result needs no download at all — and some of them leave. */}
             <p className="mt-3 font-serif text-sm leading-relaxed text-slate-500">
@@ -532,7 +560,7 @@ function LoadGate({
               >
                 §VII — the refusal bench
               </a>{" "}
-              is already on this page. The download only gates §I–III.
+              is already on this page. The download only gates §I–II.
             </p>
           </div>
           <button
@@ -577,9 +605,10 @@ function LoadGate({
               The model failed to load.
             </p>
             <p className="mt-1.5 font-serif text-sm italic leading-relaxed text-slate-400">
-              This usually means the browser lacks WebGPU or ran out of memory.
-              Chrome and Edge 113+ work; Safari needs 18+. Everything below that
-              reads from the backend or the cached bench still works.
+              This usually means the download was interrupted or the tab ran
+              out of memory. The model runs in WebAssembly, which every current
+              browser supports. Everything below that reads from the backend or
+              the cached bench still works.
             </p>
           </div>
           <button
@@ -601,15 +630,21 @@ function StatusInline({
   detail,
 }: {
   label: string;
-  status: "good" | "pending" | "down";
+  /** "idle" is a state nobody has to worry about: nothing asked for yet. */
+  status: "good" | "pending" | "down" | "idle";
   detail: string;
 }) {
+  // Red is kept for things that went wrong. "Not loaded" is how every visit
+  // starts, and a red dot beside it told first-time visitors the page was
+  // broken before they had done anything.
   const dotColor =
     status === "good"
       ? "bg-emerald-400"
       : status === "pending"
         ? "bg-amber-400 animate-pulse"
-        : "bg-vermillion";
+        : status === "idle"
+          ? "bg-slate-600"
+          : "bg-vermillion";
   return (
     <div className="flex items-baseline gap-3">
       <span
@@ -674,8 +709,8 @@ function Section({
         />
       ) : null}
       {blockedBy ? (
-        <p className="mb-8 ml-9 font-mono text-xs uppercase tracking-[0.18em] text-slate-600">
-          <span className="text-slate-500">needs first ·</span> {blockedBy}
+        <p className="mb-8 ml-9 font-mono text-xs uppercase tracking-[0.18em] text-slate-500">
+          <span className="text-slate-400">needs first ·</span> {blockedBy}
         </p>
       ) : null}
       {/* Per-section rather than per-app: a throw in the attention heatmap
@@ -732,7 +767,7 @@ function PrimaryAction({
       type="button"
       onClick={onClick}
       disabled={disabled}
-      className="group inline-flex items-center gap-2 font-display text-base italic text-vermillion-light transition-colors hover:text-vermillion-light/90 disabled:cursor-not-allowed disabled:text-slate-700"
+      className="group inline-flex items-center gap-2 font-display text-base italic text-vermillion-light transition-colors hover:text-vermillion-light/90 disabled:cursor-not-allowed disabled:text-slate-500"
     >
       <span className="text-lg leading-none" aria-hidden>
         {loading ? "·" : "↪"}
@@ -749,11 +784,15 @@ function PrimaryAction({
 // ──────────────────────────────────────────────────────────────
 
 function GenerationView({
+  prompt,
   text,
   stats,
+  running,
 }: {
+  prompt: string;
   text: string;
   stats: ReturnType<typeof computeTelemetryStats>;
+  running: boolean;
 }) {
   return (
     <div className="grid grid-cols-1 gap-10 lg:grid-cols-[1.4fr_1fr]">
@@ -763,13 +802,32 @@ function GenerationView({
           <span className="label-caps text-cerulean">output</span>
           <span className="rule-flex" />
         </div>
-        <p className="font-mono text-base leading-relaxed text-graphite">
-          {text || (
-            <span className="italic font-serif text-slate-700">
-              awaiting inference
-            </span>
-          )}
-        </p>
+        {running ? (
+          <p className="font-serif italic text-slate-500">
+            ▍ writing, one token at a time…
+          </p>
+        ) : text ? (
+          <>
+            {/* The model's words only make sense read on from the prompt, so
+                the prompt is printed with them, dimmed. */}
+            <p className="whitespace-pre-wrap font-mono text-base leading-relaxed">
+              <span className="text-slate-500">{prompt}</span>
+              <span className="text-graphite">{text}</span>
+            </p>
+            <p className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-1 font-serif text-xs italic text-slate-500">
+              <span className="inline-flex items-center gap-2">
+                <span className="h-2 w-2 rounded-full bg-slate-500" aria-hidden />
+                your prompt
+              </span>
+              <span className="inline-flex items-center gap-2">
+                <span className="h-2 w-2 rounded-full bg-graphite" aria-hidden />
+                written by the model
+              </span>
+            </p>
+          </>
+        ) : (
+          <p className="font-serif italic text-slate-500">awaiting inference</p>
+        )}
       </div>
 
       <div>
@@ -779,17 +837,45 @@ function GenerationView({
           <span className="rule-flex" />
         </div>
         {stats ? (
-          <dl className="grid grid-cols-2 gap-x-8 gap-y-2 font-mono text-sm">
-            <Stat k="tokens" v={stats.tokens} />
-            <Stat k="layers" v={stats.layers} />
-            <Stat k="attn tensors" v={stats.attn} />
-            <Stat k="hidden tensors" v={stats.hidden} />
-            <Stat k="gen steps" v={stats.steps} />
-            <Stat k="total memory" v={`${stats.totalMB} MB`} />
-          </dl>
+          <>
+            <dl className="grid grid-cols-2 gap-x-8 gap-y-2 font-mono text-sm">
+              {stats.promptTokens !== null && stats.written !== null ? (
+                <>
+                  <Stat k="prompt tokens" v={stats.promptTokens} />
+                  <Stat k="tokens written" v={stats.written} />
+                </>
+              ) : (
+                <Stat k="tokens" v={stats.tokens} />
+              )}
+              <Stat k="time" v={`${stats.seconds.toFixed(1)} s`} />
+              {stats.written ? (
+                <Stat
+                  k="speed"
+                  v={`${(stats.written / Math.max(stats.seconds, 0.001)).toFixed(1)} tok/s`}
+                />
+              ) : null}
+              {/* Only when the model build hands them back; the stock ONNX
+                  export of GPT-2 does not, and six zeros said nothing. */}
+              {stats.attn > 0 || stats.hidden > 0 ? (
+                <>
+                  <Stat k="layers" v={stats.layers} />
+                  <Stat k="attn tensors" v={stats.attn} />
+                  <Stat k="hidden tensors" v={stats.hidden} />
+                  <Stat k="total memory" v={`${stats.totalMB} MB`} />
+                </>
+              ) : null}
+            </dl>
+            {stats.attn === 0 && stats.hidden === 0 ? (
+              <p className="mt-4 font-serif text-xs italic leading-relaxed text-slate-500">
+                This build of the model returns its next-token scores and
+                nothing from inside. The panels below read the inside from the
+                analysis backend.
+              </p>
+            ) : null}
+          </>
         ) : (
-          <p className="font-serif italic text-slate-700">
-            run inference to capture activations
+          <p className="font-serif italic text-slate-500">
+            run inference to see how it went
           </p>
         )}
       </div>
@@ -831,7 +917,7 @@ function Colophon() {
           </a>
           <span className="mx-2 text-slate-700">·</span>
           <a
-            href="https://github.com/lymnal/clearbox_ai"
+            href="https://github.com/lymnal/neuroscope"
             className="text-slate-400 hover:text-vermillion-light"
             target="_blank"
             rel="noreferrer"

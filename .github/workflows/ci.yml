@@ -4,9 +4,10 @@ name: CI
 # failing on main, and `npm run lint` had never run because no ESLint config
 # existed. Both are now gated here so neither can silently rot again.
 #
-# Note: vercel.json deliberately sets buildCommand to `vite build` (no tsc) so a
-# deploy is not blocked on a type error. That makes this workflow the *only*
-# place typecheck is enforced — do not remove the typecheck step.
+# Note: the production deploy (.github/workflows/deploy.yml) runs `vite build`
+# without `tsc`, and only after this workflow succeeds. That makes this
+# workflow the *only* place typecheck is enforced — do not remove the
+# typecheck step.
 
 on:
   push:

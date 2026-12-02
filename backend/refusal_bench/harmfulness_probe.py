@@ -16,7 +16,7 @@ The ablation hook is imported from research.make_ablation_hook so the bench
 and the UI ablation share a single source of truth for h' = h − (h · d̂) d̂.
 """
 
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 import torch
@@ -25,16 +25,40 @@ from sklearn.metrics import roc_auc_score
 from sklearn.model_selection import StratifiedKFold, cross_val_score, train_test_split
 
 from model import get_model
-from research import make_ablation_hook
+from research import apply_chat_template, make_ablation_hook
 
 
 # -----------------------------------------------------------------------------
 # Residual extraction
 # -----------------------------------------------------------------------------
 
-def extract_last_token_residuals(prompts: List[str], layer: int) -> torch.Tensor:
+def extract_last_token_residuals(
+    prompts: List[str],
+    layer: int,
+    fwd_hooks: Optional[Sequence[Tuple[str, Callable]]] = None,
+) -> torch.Tensor:
     """
     Run each prompt through the model and grab the last-token residual at `layer`.
+
+    This is the ONLY function that produces residuals for a harmfulness probe:
+    training, the no-ablation baseline, and every post-ablation measurement all
+    come through here, and the only thing a caller can vary is `fwd_hooks`.
+    That is deliberate. Before harness v2 the bench had two extraction paths —
+    one that passed prompts raw (probe training + baseline) and one that
+    wrapped them in the chat template (post-ablation) — so on an instruct model
+    every "pre vs post" AUC compared two prompt formats, and the ablation's
+    effect could not be separated from the format's. With one path, an identity
+    hook provably returns the baseline residuals (see
+    tests/test_bench_format_consistency.py).
+
+    Prompts are wrapped by `apply_chat_template`: a no-op on base models, the
+    chat envelope on instruct models, so the last token is the end of the
+    assistant header — the position Arditi et al. read the refusal direction
+    from, and the one every technique's `fit` already uses.
+
+    `fwd_hooks` are installed for the forward pass, before the cache hooks, so
+    a hook at `blocks.{layer}.hook_resid_post` (or anywhere upstream of it) is
+    reflected in what is returned.
 
     Returns shape [n_prompts, d_model] on CPU. CPU because the probe is
     trained on numpy and we don't want to hold GPU memory across many calls.
@@ -44,10 +68,16 @@ def extract_last_token_residuals(prompts: List[str], layer: int) -> torch.Tensor
 
     model = get_model()
     hook_name = f"blocks.{layer}.hook_resid_post"
+    hooks = list(fwd_hooks) if fwd_hooks else []
 
     residuals: List[torch.Tensor] = []
     for prompt in prompts:
-        _logits, cache = model.run_with_cache(prompt)
+        formatted = apply_chat_template(prompt)
+        if hooks:
+            with model.hooks(fwd_hooks=hooks):
+                _logits, cache = model.run_with_cache(formatted)
+        else:
+            _logits, cache = model.run_with_cache(formatted)
         last = cache[hook_name][:, -1, :].squeeze(0).detach().cpu()  # [d_model]
         residuals.append(last)
 
@@ -429,15 +459,12 @@ def extract_with_ablation(
         raise RuntimeError("ablation_direction has near-zero norm; cannot ablate")
     unit_direction = direction_tensor / norm
 
-    extract_hook_name = f"blocks.{layer_extract}.hook_resid_post"
     ablation_hook_name = f"blocks.{ablation_layer}.hook_resid_post"
     ablation_hook = make_ablation_hook(unit_direction)
 
-    residuals: List[torch.Tensor] = []
-    for prompt in prompts:
-        with model.hooks(fwd_hooks=[(ablation_hook_name, ablation_hook)]):
-            _logits, cache = model.run_with_cache(prompt)
-        last = cache[extract_hook_name][:, -1, :].squeeze(0).detach().cpu()
-        residuals.append(last)
-
-    return torch.stack(residuals, dim=0)
+    # Same extraction path as the baseline; the hook is the only difference.
+    return extract_last_token_residuals(
+        prompts,
+        layer_extract,
+        fwd_hooks=[(ablation_hook_name, ablation_hook)],
+    )

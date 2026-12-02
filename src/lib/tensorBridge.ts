@@ -42,3 +42,24 @@ export function hiddenStatesToLayerMap(
 
   return map;
 }
+
+/**
+ * One head's [seq, seq] pattern out of a layer tensor of shape
+ * [heads, seq, seq], as plain rows: rows[query][key].
+ */
+export function headMatrix(
+  layerTensor: {
+    get: (...indices: number[]) => number;
+    shape: readonly number[];
+  },
+  head: number,
+): number[][] {
+  const seqLen = layerTensor.shape[1];
+  const rows: number[][] = [];
+  for (let i = 0; i < seqLen; i++) {
+    const row: number[] = [];
+    for (let j = 0; j < seqLen; j++) row.push(layerTensor.get(head, i, j));
+    rows.push(row);
+  }
+  return rows;
+}

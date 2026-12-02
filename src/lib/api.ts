@@ -68,6 +68,15 @@ export interface AttentionResponse {
   pattern: number[][];
 }
 
+/** Every head's pattern for one prompt: patterns[layer][head][query][key]. */
+export interface AttentionHeadsResponse {
+  prompt: string;
+  tokens: string[];
+  n_layers?: number;
+  n_heads?: number;
+  patterns: number[][][][];
+}
+
 export interface GradientNorm {
   token: string;
   norm: number;
@@ -174,6 +183,21 @@ export interface TechniqueResult {
   /** Sample sizes behind the intervals. */
   n_refusal_eval?: number | null;
   n_auc_eval?: number | null;
+  /**
+   * True for a control row (e.g. the random-direction ablation) rather than a
+   * published technique. Controls calibrate the table — how far do the columns
+   * move when the ablated direction is arbitrary? — and are never counted as a
+   * technique or scored for dissociation. Absent before harness v2.
+   */
+  is_control?: boolean;
+  /**
+   * False when the technique ablated at a layer AFTER the one the probe reads
+   * (`layer_used > BenchResult.layer`). The probe then cannot see the
+   * intervention at all, so Δ AUC is exactly 0 by construction — which is
+   * indistinguishable from "the harmfulness signal survived" unless flagged.
+   * Absent before harness v2: treat missing as unknown, not as true.
+   */
+  probe_sees_ablation?: boolean | null;
 }
 
 export interface BenchResult {
@@ -181,8 +205,9 @@ export interface BenchResult {
   layer: number;
   n_extraction_pairs: number;
   n_eval_prompts: number;
-  probe_train_auc: number;
-  probe_test_auc: number;
+  // Null only if no technique got as far as training the probe.
+  probe_train_auc: number | null;
+  probe_test_auc: number | null;
   /** Cross-validated probe AUC — the honest metric when n << d_model. Optional. */
   probe_cv_auc_mean?: number | null;
   probe_cv_auc_std?: number | null;
@@ -198,6 +223,22 @@ export interface BenchResult {
   seed?: number | null;
   n_pairs_per_class?: number | null;
   max_new_tokens?: number | null;
+  /**
+   * Version of the measurement harness that produced the run. Absent means 1.
+   *
+   * v1 trained the probe and measured its baseline AUC on raw prompts but
+   * measured post-ablation AUC on chat-templated prompts, so on an instruct
+   * model Δ AUC mixed a prompt-format change with the ablation. v2 uses one
+   * format for every forward pass. See `isFormatConfounded` in
+   * RefusalBenchLeaderboard.tsx — the UI must not present a v1 instruct-model
+   * Δ AUC as a clean ablation effect.
+   */
+  harness_version?: number | null;
+  /** Format every prompt was run in: chat template (instruct) or raw (base). */
+  prompt_format?: "chat_template" | "raw" | null;
+  /** Commit the artifact script ran from, and when. Artifact-only. */
+  git_revision?: string | null;
+  generated_at?: string | null;
   results: TechniqueResult[];
 }
 
@@ -225,7 +266,7 @@ export interface PcaTrajectoriesResponse {
  * Default request deadline.
  *
  * Generous on purpose: the deployed backend is a free-tier HuggingFace Space
- * that sleeps after ~30 min idle (~30s to wake) and takes 20–40s more to pull
+ * that sleeps after ~48h idle (~30s to wake) and takes 20–40s more to pull
  * and load a model on a cold start. Anything under ~90s would abort legitimate
  * first requests. Without *any* deadline a slept Space leaves the UI spinning
  * with no error and no recovery, which is the worse failure.
@@ -245,9 +286,9 @@ async function fetchJson<T>(
   init?: RequestInit,
   timeoutMs: number = DEFAULT_TIMEOUT_MS,
 ): Promise<T> {
-  // AbortSignal.timeout() is not in Safari < 16, and this app already targets
-  // browsers new enough for WebGPU — but an explicit controller also lets the
-  // abort reason be a readable message instead of a bare TimeoutError.
+  // AbortSignal.timeout() is not in Safari < 16. An explicit controller covers
+  // those browsers and also lets the abort reason be a readable message
+  // instead of a bare TimeoutError.
   const controller = new AbortController();
   const timer = setTimeout(
     () => controller.abort(new Error(`Request timed out after ${timeoutMs}ms`)),
@@ -273,11 +314,44 @@ async function fetchJson<T>(
   if (!response.ok) {
     const body = await response.text().catch(() => "No response body");
     throw new Error(
-      `API request failed: ${response.status} ${response.statusText} — ${body}`,
+      `API request failed: ${response.status} ${response.statusText} — ${describeErrorBody(body)}`,
     );
   }
 
   return response.json() as Promise<T>;
+}
+
+/**
+ * The reason inside an error response, without the JSON around it.
+ *
+ * The backend answers a rejected request with `{"detail": "prompt is 1,300
+ * tokens, which exceeds…"}`, and request-shape errors with a list of
+ * `{loc, msg}`. Panels print the thrown message as is, so pull the sentence
+ * out; anything that is not that shape is passed through untouched.
+ */
+export function describeErrorBody(body: string): string {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return body;
+  }
+  if (typeof parsed !== "object" || parsed === null || !("detail" in parsed)) {
+    return body;
+  }
+  const detail = (parsed as { detail: unknown }).detail;
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) {
+    const reasons = detail.flatMap((item: unknown) => {
+      if (typeof item !== "object" || item === null) return [];
+      const { loc, msg } = item as { loc?: unknown; msg?: unknown };
+      if (typeof msg !== "string") return [];
+      const field = Array.isArray(loc) ? loc.filter((p) => p !== "body").join(".") : "";
+      return [field ? `${field}: ${msg}` : msg];
+    });
+    if (reasons.length > 0) return reasons.join("; ");
+  }
+  return body;
 }
 
 async function postJson<T>(
@@ -342,6 +416,33 @@ export function getAttention(
   head: number,
 ): Promise<AttentionResponse> {
   return postJson<AttentionResponse>("/attention", { prompt, layer, head });
+}
+
+/** POST /attention-heads — every layer and head, from one forward pass. */
+export function getAttentionHeads(
+  prompt: string,
+): Promise<AttentionHeadsResponse> {
+  return postJson<AttentionHeadsResponse>("/attention-heads", { prompt });
+}
+
+/** The route `getAttentionHeads` needs. Backends deployed before it lack it. */
+export const ALL_HEADS_ROUTE = "/attention-heads";
+
+/**
+ * GET /openapi.json — the routes the connected backend actually has.
+ *
+ * The backend is deployed by hand and can be older than this page. Asking
+ * for its route list says ahead of time which requests it can answer, and
+ * sends nothing of the visitor's, so it needs no disclosure prompt. Trying a
+ * route to find out would send the prompt to a server that then answers 404.
+ */
+export async function getBackendRoutes(): Promise<string[]> {
+  const doc = await fetchJson<{ paths?: Record<string, unknown> }>(
+    `${API_BASE}/openapi.json`,
+    undefined,
+    20_000,
+  );
+  return Object.keys(doc.paths ?? {});
 }
 
 /** POST /gradients — Compute gradient norms w.r.t. a target token. */

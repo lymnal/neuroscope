@@ -25,6 +25,32 @@ from model import get_model, get_model_name, run_with_cache
 # prompts will not produce realistic refusals. Base models like gpt2-small
 # have no chat template, so we no-op there.
 
+# Value passed to the chat template for its "today's date" variable.
+#
+# Llama-3.x templates open with a system block that includes a date, and when
+# the caller does not supply `date_string` the template fills it from the
+# clock (`strftime_now`). A bench run that crossed midnight would then give
+# some techniques different prompts than others, and no rerun would ever see
+# the prompts of the run before it — with the same seed. Pinning the value
+# makes a prompt a function of its text alone. The constant is the template's
+# own fallback date; templates that take no such variable ignore it.
+CHAT_TEMPLATE_DATE = "26 Jul 2024"
+
+
+def is_instruct_model() -> bool:
+    """Name-based: "instruct" anywhere in the loaded model's name."""
+    return "instruct" in (get_model_name() or "").lower()
+
+
+def prompt_format() -> str:
+    """
+    Which envelope `apply_chat_template` puts prompts in for the loaded model:
+    "chat_template" for instruct models, "raw" otherwise. Recorded in bench
+    artifacts so a result says what its prompts looked like.
+    """
+    return "chat_template" if is_instruct_model() else "raw"
+
+
 def apply_chat_template(prompt: str) -> str:
     """
     Wrap `prompt` in the loaded model's chat template if it's instruct-tuned.
@@ -33,20 +59,36 @@ def apply_chat_template(prompt: str) -> str:
     For non-instruct models the prompt is returned unchanged, so existing
     GPT-2 behavior is preserved.
 
-    Call this from generation paths (steering, refusal-direction ablation)
-    and from contrastive-vector extraction on instruct models. Do NOT call
-    it from logit_lens / attention / gradients — those probe raw
-    representations and should see the prompt as-is.
+    Call this from EVERY path whose activations feed an intervention or a
+    probe: generation (steering, ablation), contrastive-vector extraction, and
+    probe residual extraction. A direction or probe fitted on one prompt format
+    and applied to another measures the format change, not the intervention
+    (the refusal bench did exactly that before harness v2 — see
+    refusal_bench/runner.py). Do NOT call it from logit_lens / attention /
+    gradients — those inspect the prompt as typed.
+
+    The returned string never starts with the tokenizer's BOS token when the
+    model will prepend one itself. Chat templates emit BOS as literal text
+    (Llama-3.x starts with `<|begin_of_text|>`), and TransformerLens prepends a
+    BOS of its own whenever it tokenizes a string (`default_prepend_bos`), so
+    passing the template output through unchanged yields `[BOS, BOS, ...]` —
+    one position further from anything the model saw in training.
     """
-    name = get_model_name() or ""
-    if "instruct" not in name.lower():
+    if not is_instruct_model():
         return prompt
-    tokenizer = get_model().tokenizer
-    return tokenizer.apply_chat_template(
+    model = get_model()
+    tokenizer = model.tokenizer
+    formatted = tokenizer.apply_chat_template(
         [{"role": "user", "content": prompt}],
         tokenize=False,
         add_generation_prompt=True,
+        date_string=CHAT_TEMPLATE_DATE,
     )
+    bos = getattr(tokenizer, "bos_token", None)
+    model_prepends_bos = bool(getattr(model.cfg, "default_prepend_bos", True))
+    if bos and model_prepends_bos and formatted.startswith(bos):
+        formatted = formatted[len(bos):]
+    return formatted
 
 
 # -----------------------------------------------------------------------------
@@ -173,6 +215,49 @@ def get_attention_pattern(prompt: str, layer: int, head: int) -> Dict[str, Any]:
         "layer": layer,
         "head": head,
         "pattern": head_pattern,
+    }
+
+
+# Decimal places kept per attention weight in the all-heads response. The page
+# draws these as shades and whole percentages; four places is finer than
+# either, and it cuts the response to about a third of full float precision.
+ATTENTION_DECIMALS = 4
+
+
+def get_all_attention_patterns(prompt: str) -> Dict[str, Any]:
+    """
+    Attention weights for every head in the model, from one forward pass.
+
+    `get_attention_pattern` answers for a single head, so a grid of all of
+    them (144 on GPT-2 small) took one request, and one full forward pass,
+    per head. The cache from a single pass already holds every layer's
+    pattern; this returns them together.
+
+    patterns[layer][head][i][j] is how much token i attends to token j. The
+    size grows as n_layers * n_heads * seq^2, so the endpoint bounds the
+    prompt length before calling this (see main.MAX_ATTENTION_VALUES).
+    """
+    model = get_model()
+    tokens, logits, cache = run_with_cache(prompt)
+
+    patterns = []
+    for layer in range(model.cfg.n_layers):
+        # [batch, n_heads, seq, seq] -> [n_heads, seq, seq]
+        layer_pattern = cache[f"blocks.{layer}.attn.hook_pattern"][0]
+        # .double() before rounding: a float32 rounded to four places prints
+        # as 0.12340000271797180 once it becomes a Python float, which
+        # defeats the point of rounding.
+        patterns.append(
+            torch.round(layer_pattern.detach().float().cpu().double(),
+                        decimals=ATTENTION_DECIMALS).tolist()
+        )
+
+    return {
+        "prompt": prompt,
+        "tokens": tokens,
+        "n_layers": model.cfg.n_layers,
+        "n_heads": model.cfg.n_heads,
+        "patterns": patterns,
     }
 
 
@@ -304,7 +389,9 @@ def extract_steering_vector(
 
     def get_last_token_activation(prompt: str, layer_idx: int) -> torch.Tensor:
         """Extract residual stream at layer for the last token."""
-        _, _, cache = run_with_cache(prompt)
+        # Same envelope generate_steered / ablate_along_direction use, so the
+        # vector is read where it will be applied. No-op on GPT-2.
+        _, _, cache = run_with_cache(apply_chat_template(prompt))
         resid = cache[f"blocks.{layer_idx}.hook_resid_post"]
         return resid[0, -1, :]  # [d_model]
 

@@ -166,7 +166,7 @@ Testing:             vitest + @testing-library/react
 ### Directory Structure
 
 ```
-clearbox_ai/
+neuroscope/
 ├── public/
 │   └── models/                    # Pre-exported ONNX files (git-lfs)
 │       ├── gpt2_part_a.onnx
@@ -409,6 +409,13 @@ interface SerializedTensor {
 ## Tensor Data Flow
 
 ### Observation Mode Pipeline
+
+> **As built (checked November 2026):** the diagram below is the December 2024
+> design. The GPT-2 ONNX export the worker loads returns logits only: it has no
+> attention or hidden-state outputs, so the worker hands back text and tokens
+> and nothing from inside the model. Attention is read from the analysis
+> backend instead (`POST /attention-heads`, or `POST /attention` one head at a
+> time on a backend that predates it), after the visitor confirms the send.
 
 ```
 ┌──────────────┐     ┌─────────────────┐     ┌──────────────────┐

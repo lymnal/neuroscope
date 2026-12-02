@@ -30,6 +30,10 @@ import {
 import type { AttentionPattern } from "@/analysis/attention";
 import {
   AnalysisCancelled,
+  ALL_HEADS_ROUTE,
+  getAttention,
+  getAttentionHeads,
+  getBackendRoutes,
   getLogitLens,
   getGradients,
   getHealth,
@@ -54,6 +58,126 @@ export interface HeadGridCell {
   entropy: number;
   isInduction: boolean;
   inductionScore: number;
+}
+
+/** One head's pattern, read on its own from a backend that cannot send all. */
+export interface SingleHeadRead {
+  layer: number;
+  head: number;
+  tokens: string[];
+  /** pattern[query][key] */
+  pattern: number[][];
+}
+
+/**
+ * Classify every head in a set of attention tensors.
+ *
+ * Layer and head counts come from the tensors themselves, not a hardcoded
+ * 12 × 12, so the grid also works for other models.
+ */
+export function buildHeadGrid(
+  attentions: Map<number, TensorView>,
+  tokens: string[],
+): HeadGridCell[][] {
+  const inductionResults = analyzeAllLayers(attentions, tokens, 0.3);
+  const inductionScores = new Map(
+    inductionResults.map((r) => [`${r.layer}-${r.head}`, r.score]),
+  );
+
+  const grid: HeadGridCell[][] = [];
+  const layerKeys = [...attentions.keys()].sort((a, b) => a - b);
+  for (const layer of layerKeys) {
+    const layerTensor = attentions.get(layer);
+    if (!layerTensor) continue;
+
+    // layerTensor shape is [numHeads, seq, seq].
+    const numHeads = layerTensor.shape[0];
+    const seqLen = layerTensor.shape[1];
+    const entropyTensor = computeAttentionEntropy(layerTensor);
+    const layerRow: HeadGridCell[] = [];
+
+    for (let head = 0; head < numHeads; head++) {
+      const headData = new Float32Array(seqLen * seqLen);
+      for (let i = 0; i < seqLen; i++) {
+        for (let j = 0; j < seqLen; j++) {
+          headData[i * seqLen + j] = layerTensor.get(head, i, j);
+        }
+      }
+      const headTensor = new TensorView(headData, [seqLen, seqLen]);
+      const key = `${layer}-${head}`;
+      const isInduction = inductionScores.has(key);
+
+      layerRow.push({
+        layer,
+        head,
+        pattern: isInduction
+          ? "induction"
+          : classifyAttentionHead(headTensor, tokens),
+        entropy: entropyTensor.get(head),
+        isInduction,
+        inductionScore: inductionScores.get(key) ?? 0,
+      });
+    }
+
+    grid.push(layerRow);
+  }
+  return grid;
+}
+
+/**
+ * patterns[layer][head][query][key] from the backend, as the per-layer
+ * tensors the analysis code takes. Throws on a ragged response, so a
+ * malformed one fails loudly here and not as a half-drawn grid.
+ */
+export function patternsToLayerMap(
+  patterns: number[][][][],
+  seqLen: number,
+): Map<number, TensorView> {
+  const map = new Map<number, TensorView>();
+  patterns.forEach((layer, l) => {
+    const numHeads = layer.length;
+    const data = new Float32Array(numHeads * seqLen * seqLen);
+    layer.forEach((head, h) => {
+      if (head.length !== seqLen) {
+        throw new Error(
+          `attention for layer ${l}, head ${h} has ${head.length} rows; expected ${seqLen}`,
+        );
+      }
+      head.forEach((row, i) => {
+        if (row.length !== seqLen) {
+          throw new Error(
+            `attention for layer ${l}, head ${h}, row ${i} has ${row.length} weights; expected ${seqLen}`,
+          );
+        }
+        data.set(row, (h * seqLen + i) * seqLen);
+      });
+    });
+    map.set(l, new TensorView(data, [numHeads, seqLen, seqLen]));
+  });
+  return map;
+}
+
+/**
+ * The head to show first after a read: the strongest induction head if the
+ * prompt has one, else the most sharply focused previous-token head. Null
+ * when the grid has neither, and the selection is then left where it was.
+ *
+ * Layer 0, head 0 was the old default. On real GPT-2 attention it is one of
+ * the 120-odd heads that rest on the start marker, so the first heatmap a
+ * visitor saw was a single lit column.
+ */
+export function pickStartingHead(
+  grid: HeadGridCell[][],
+): { layer: number; head: number } | null {
+  const cells = grid.flat();
+  const induction = cells
+    .filter((c) => c.isInduction)
+    .sort((a, b) => b.inductionScore - a.inductionScore)[0];
+  if (induction) return { layer: induction.layer, head: induction.head };
+  const previous = cells
+    .filter((c) => c.pattern === "previous_token")
+    .sort((a, b) => a.entropy - b.entropy)[0];
+  return previous ? { layer: previous.layer, head: previous.head } : null;
 }
 
 interface AnalysisState {
@@ -81,6 +205,24 @@ interface AnalysisState {
 
   /** Head classification grid: [layer][head] */
   headGrid: HeadGridCell[][] | null;
+
+  /**
+   * Where the attention on screen came from. The in-browser model returns
+   * next-token scores only (its ONNX export has no attention outputs), so in
+   * practice this is "backend"; "browser" stays for a model build that does
+   * return them.
+   */
+  attentionSource: "browser" | "backend" | null;
+  /** The prompt the backend attention was read for. */
+  attentionPrompt: string | null;
+  /**
+   * Whether the connected backend can return every head in one request.
+   * Null until it has been asked. A backend deployed before that route
+   * existed answers one head per request, and the page reads them singly.
+   */
+  backendAllHeads: boolean | null;
+  /** The head read on its own from such a backend. */
+  singleHead: SingleHeadRead | null;
 
   // Backend state
   //
@@ -126,6 +268,14 @@ interface AnalysisState {
 
   // Backend actions
   checkBackend: () => Promise<void>;
+  /** Read every head's attention for the prompt from the backend. */
+  readAttention: (prompt: string) => Promise<void>;
+  /** Read one head's attention, for a backend that cannot send them all. */
+  readAttentionHead: (
+    prompt: string,
+    layer: number,
+    head: number,
+  ) => Promise<void>;
   runLogitLens: (prompt: string) => Promise<void>;
   runGradients: (prompt: string, targetToken: string) => Promise<void>;
 
@@ -152,6 +302,10 @@ const initialState = {
   selectedHead: 0,
   selectedStep: 0,
   headGrid: null,
+  attentionSource: null,
+  attentionPrompt: null,
+  backendAllHeads: null,
+  singleHead: null,
   backendStatus: "unknown" as const,
   backendModel: null,
   logitLensResult: null,
@@ -174,6 +328,10 @@ export const useAnalysisStore = create<AnalysisState>((set, get) => ({
   selectedHead: initialState.selectedHead,
   selectedStep: initialState.selectedStep,
   headGrid: initialState.headGrid,
+  attentionSource: initialState.attentionSource as AnalysisState["attentionSource"],
+  attentionPrompt: initialState.attentionPrompt as string | null,
+  backendAllHeads: initialState.backendAllHeads as boolean | null,
+  singleHead: initialState.singleHead as SingleHeadRead | null,
   backendStatus: initialState.backendStatus,
   backendModel: initialState.backendModel,
   logitLensResult: initialState.logitLensResult,
@@ -197,10 +355,17 @@ export const useAnalysisStore = create<AnalysisState>((set, get) => ({
     // detectInductionHeads / classifyAttentionHead throw on the
     // token-count-vs-seqLen mismatch, and the throw (caught in
     // App.handleGenerate) silently clears the whole panel — the original bug.
-    const firstAttn = attentions.values().next().value as
-      TensorView | undefined;
-    const stepSeqLen = firstAttn ? firstAttn.shape[1] : result.tokens.length;
-    const stepTokens = result.tokens.slice(0, stepSeqLen);
+    //
+    // The in-browser model usually returns no attention at all. Attention
+    // already read from the backend then stays on screen: a generation that
+    // carries none is not a reason to blank the panel.
+    if (attentions.size === 0) {
+      set({ hiddenStates });
+      return;
+    }
+
+    const firstAttn = attentions.values().next().value as TensorView;
+    const stepTokens = result.tokens.slice(0, firstAttn.shape[1]);
 
     set({
       attentions,
@@ -208,62 +373,11 @@ export const useAnalysisStore = create<AnalysisState>((set, get) => ({
       tokens: stepTokens,
       selectedLayer: 0,
       selectedHead: 0,
+      headGrid: stepTokens.length > 0 ? buildHeadGrid(attentions, stepTokens) : null,
+      attentionSource: "browser",
+      attentionPrompt: null,
+      singleHead: null,
     });
-
-    // Compute head grid if we have attentions
-    if (attentions.size > 0 && stepTokens.length > 0) {
-      // Get induction heads across all layers
-      const inductionResults = analyzeAllLayers(attentions, stepTokens, 0.3);
-      const inductionSet = new Set(
-        inductionResults.map((r) => `${r.layer}-${r.head}`),
-      );
-      const inductionScoreMap = new Map(
-        inductionResults.map((r) => [`${r.layer}-${r.head}`, r.score]),
-      );
-
-      const grid: HeadGridCell[][] = [];
-
-      // Layer/head counts come from the tensors themselves, not hardcoded
-      // 12/12, so the grid also works for non-GPT-2 models.
-      const layerKeys = [...attentions.keys()].sort((a, b) => a - b);
-      for (const layer of layerKeys) {
-        const layerTensor = attentions.get(layer);
-        if (!layerTensor) continue;
-
-        const numHeads = layerTensor.shape[0];
-        const seqLen = layerTensor.shape[1];
-        const entropyTensor = computeAttentionEntropy(layerTensor);
-        const layerRow: HeadGridCell[] = [];
-
-        for (let head = 0; head < numHeads; head++) {
-          // Extract single head's [seq, seq] matrix for classification.
-          // layerTensor shape is [numHeads, seq, seq].
-          const headData = new Float32Array(seqLen * seqLen);
-          for (let i = 0; i < seqLen; i++) {
-            for (let j = 0; j < seqLen; j++) {
-              headData[i * seqLen + j] = layerTensor.get(head, i, j);
-            }
-          }
-          const headTensor = new TensorView(headData, [seqLen, seqLen]);
-
-          const pattern = classifyAttentionHead(headTensor, stepTokens);
-          const key = `${layer}-${head}`;
-
-          layerRow.push({
-            layer,
-            head,
-            pattern: inductionSet.has(key) ? "induction" : pattern,
-            entropy: entropyTensor.get(head),
-            isInduction: inductionSet.has(key),
-            inductionScore: inductionScoreMap.get(key) ?? 0,
-          });
-        }
-
-        grid.push(layerRow);
-      }
-
-      set({ headGrid: grid });
-    }
   },
 
   setSelectedLayer: (layer: number) => {
@@ -298,6 +412,15 @@ export const useAnalysisStore = create<AnalysisState>((set, get) => ({
       return;
     }
 
+    // Which routes this backend has. It is deployed by hand and can be older
+    // than the page; nothing of the visitor's is sent to find out. A backend
+    // that will not say is treated as the older kind.
+    getBackendRoutes()
+      .then((routes) =>
+        set({ backendAllHeads: routes.includes(ALL_HEADS_ROUTE) }),
+      )
+      .catch(() => set({ backendAllHeads: false }));
+
     try {
       // 180s: a cold Space downloads gpt2-small from the Hub on first load.
       const res = await apiLoadModel(BACKEND_DEFAULT_MODEL, 180_000);
@@ -317,6 +440,51 @@ export const useAnalysisStore = create<AnalysisState>((set, get) => ({
           `(${e instanceof Error ? e.message : String(e)}). Layer predictions, ` +
           `token importance and steering need it; the cached bench still renders.`,
       });
+    }
+  },
+
+  readAttention: async (prompt: string) => {
+    try {
+      set({ backendError: null });
+      const res = await getAttentionHeads(prompt);
+      const attentions = patternsToLayerMap(res.patterns, res.tokens.length);
+      const headGrid = buildHeadGrid(attentions, res.tokens);
+      const start = pickStartingHead(headGrid);
+      set({
+        attentions,
+        tokens: res.tokens,
+        headGrid,
+        attentionSource: "backend",
+        attentionPrompt: prompt,
+        singleHead: null,
+        ...(start
+          ? { selectedLayer: start.layer, selectedHead: start.head }
+          : {}),
+      });
+    } catch (e) {
+      if (!(e instanceof AnalysisCancelled)) set({ backendError: String(e) });
+    }
+  },
+
+  readAttentionHead: async (prompt: string, layer: number, head: number) => {
+    try {
+      set({ backendError: null });
+      const res = await getAttention(prompt, layer, head);
+      set({
+        singleHead: {
+          layer: res.layer,
+          head: res.head,
+          tokens: res.tokens,
+          pattern: res.pattern,
+        },
+        attentions: null,
+        headGrid: null,
+        tokens: res.tokens,
+        attentionSource: "backend",
+        attentionPrompt: prompt,
+      });
+    } catch (e) {
+      if (!(e instanceof AnalysisCancelled)) set({ backendError: String(e) });
     }
   },
 
@@ -409,6 +577,10 @@ export const useAnalysisStore = create<AnalysisState>((set, get) => ({
       selectedHead: initialState.selectedHead,
       selectedStep: initialState.selectedStep,
       headGrid: initialState.headGrid,
+      attentionSource: initialState.attentionSource,
+      attentionPrompt: initialState.attentionPrompt,
+      singleHead: initialState.singleHead,
+      // keep backendAllHeads: it describes the backend, not an analysis
       logitLensResult: null,
       gradientResult: null,
       backendError: null,

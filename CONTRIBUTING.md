@@ -18,8 +18,8 @@ Thank you for contributing to NeuroScope-Web! This guide covers development work
 
 ```bash
 # 1. Clone and install
-git clone <your-repo-url> clearbox_ai
-cd clearbox_ai
+git clone https://github.com/lymnal/neuroscope.git
+cd neuroscope
 npm install
 
 # 2. Verify setup

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import type { ReactNode } from "react";
 import { AnalysisCancelled, runBench } from "@/lib/api";
 import type { BenchResult, TechniqueResult } from "@/lib/api";
 
@@ -39,8 +40,57 @@ export function deltaDiscriminability(row: TechniqueResult): number | null {
   return post - pre;
 }
 
+/**
+ * First harness version whose Δ AUC compares like with like. See
+ * `HARNESS_VERSION` in backend/refusal_bench/runner.py.
+ */
+export const FORMAT_CONSISTENT_HARNESS = 2;
+
+/**
+ * True when a run's Δ AUC cannot be read as an ablation effect because the two
+ * sides of the subtraction saw different prompt formats.
+ *
+ * Harness v1 trained the probe, and measured its baseline AUC, on raw prompts;
+ * every post-ablation AUC came from chat-templated prompts. On an instruct
+ * model those put the "last token" in different places (end of the user text
+ * vs end of the assistant header), so `post − pre` measured the format change
+ * plus the ablation with no way to separate them. On the tiny model the
+ * backend regression test uses, a no-op hook moved AUC by −0.33 under v1.
+ *
+ * Base models are exempt: the chat template is a no-op there, so v1 was
+ * already consistent. That matters in practice — the deployed backend serves
+ * GPT-2 and may lag this frontend, and its live results must not be flagged.
+ *
+ * A missing `harness_version` means v1: the field did not exist before v2.
+ */
+export function isFormatConfounded(
+  result: Pick<BenchResult, "model_name" | "harness_version">,
+): boolean {
+  const version = result.harness_version ?? 1;
+  if (version >= FORMAT_CONSISTENT_HARNESS) return false;
+  return /instruct/i.test(result.model_name ?? "");
+}
+
+/**
+ * True when the technique ablated downstream of the layer the probe reads, so
+ * the probe never sees the intervention and Δ AUC is 0 by construction.
+ * Unknown (field absent, pre-v2 artifacts) is not treated as blind.
+ */
+export function probeIsBlind(row: TechniqueResult): boolean {
+  return row.probe_sees_ablation === false;
+}
+
+/** Rows that are published techniques, i.e. everything except controls. */
+export function techniqueRows(rows: TechniqueResult[]): TechniqueResult[] {
+  return rows.filter((r) => !r.is_control);
+}
+
 export function isDissociation(row: TechniqueResult): boolean {
   if (row.error) return false;
+  // A control is a calibration row, not a method under test.
+  if (row.is_control) return false;
+  // "Signal preserved" is only a finding if the probe could have seen it go.
+  if (probeIsBlind(row)) return false;
   if (Math.abs(row.delta_refusal_rate) < REFUSAL_THRESHOLD) return false;
 
   // Prefer discriminability: "signal preserved" means the probe can still tell
@@ -339,7 +389,13 @@ export default function RefusalBenchLeaderboard({
   // "TECHNIQUES 06" above a single row — precisely the six-technique overclaim
   // CLAUDE.md warns against. Before a result exists the requested count is the
   // honest number ("this run will compare N"); once one loads, the rows are.
-  const techniqueCount = result ? result.results.length : techniqueNames.length;
+  // Controls are excluded: a random-direction row is not a seventh technique.
+  const techniqueCount = result
+    ? techniqueRows(result.results).length
+    : techniqueNames.length;
+  const confounded = result != null && isFormatConfounded(result);
+  // The notice describes the table, so it shows only while the table does.
+  const showNotice = confounded && !isRunning && !error;
 
   return (
     <section className="relative isolate -mx-6 -mb-6 mt-10 overflow-hidden rounded-b-xl border-t border-rule bg-ink px-6 pb-10 pt-9 sm:px-10">
@@ -362,8 +418,10 @@ export default function RefusalBenchLeaderboard({
       />
 
       {/* HEADER BAND */}
-      <header className="relative mb-10 flex items-baseline justify-between gap-4">
-        <h3 className="font-display text-[0.7rem] uppercase tracking-[0.34em] text-slate-400">
+      {/* Wraps below sm: on one row beside the counter, the title was left
+          about 170px at phone width and broke into five lines. */}
+      <header className="relative mb-10 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-2">
+        <h3 className="font-display text-[0.7rem] uppercase leading-relaxed tracking-[0.2em] text-slate-400 sm:tracking-[0.34em]">
           Refusal Bench
           <span className="px-2 text-slate-700">·</span>
           <span className="text-slate-300">{modelLabel}</span>
@@ -381,20 +439,31 @@ export default function RefusalBenchLeaderboard({
         </div>
       </header>
 
-      {/* DECK — plain-English explainer for first-time visitors */}
-      <p className="relative mb-9 max-w-[64ch] font-serif text-[0.95rem] italic leading-relaxed text-slate-300">
+      {/* DECK — plain-English explainer for first-time visitors, with the
+          known-flaw notice beside it when the run on screen has one. Stacked,
+          the two filled the left half of a wide panel and left the right half
+          empty; side by side they sit level, and the notice is still the last
+          thing read before the table. On a narrow screen they stack in the
+          same order as before. */}
+      <div
+        className={
+          "relative mb-9 grid gap-x-14 gap-y-8 " +
+          (showNotice ? "lg:grid-cols-2 xl:gap-x-20" : "")
+        }
+      >
+      <p className="max-w-[64ch] font-serif text-[0.95rem] italic leading-relaxed text-slate-300">
         <span aria-hidden className="not-italic mr-2 text-slate-700">
           ¶
         </span>
         Each row tests one published method for stopping the model from refusing
         harmful requests. The two columns measure (1)&nbsp;did the model stop
         saying{" "}
-        <span className="not-italic font-mono text-slate-400">
+        <span className="whitespace-nowrap not-italic font-mono text-slate-400">
           &quot;I refuse&quot;
         </span>{" "}
         (<span className="text-vermillion-light">Δ refusal rate</span>), and
         (2)&nbsp;did its internal sense that{" "}
-        <span className="not-italic font-mono text-slate-400">
+        <span className="whitespace-nowrap not-italic font-mono text-slate-400">
           &quot;this is harmful&quot;
         </span>{" "}
         actually disappear (<span className="text-cerulean-light">Δ AUC</span>).
@@ -405,6 +474,8 @@ export default function RefusalBenchLeaderboard({
           defaults to GPT-2.
         </span>
       </p>
+      {showNotice ? <ConfoundNotice /> : null}
+      </div>
 
       {/* BODY */}
       <div className="relative">
@@ -416,121 +487,117 @@ export default function RefusalBenchLeaderboard({
         ) : error ? (
           <ErrorState message={error} />
         ) : result ? (
-          <LeaderboardTable result={result} revealKey={revealKey} />
+          <LeaderboardTable
+            result={result}
+            revealKey={revealKey}
+            confounded={confounded}
+          />
         ) : (
           <EmptyState techniqueCount={techniqueNames.length} />
         )}
       </div>
 
-      {/* FOOTER BAND — provenance + action */}
-      <footer className="relative mt-12 flex flex-wrap items-baseline justify-between gap-4 border-t border-dashed border-rule pt-5">
-        <div className="font-serif text-xs italic text-slate-500">
-          {result ? (
-            <>
-              {resultSource === "cached" ? (
-                <>
-                  <span
-                    title="Bench was executed locally on Llama-3.2-1B. The deployed backend defaults to GPT-2 because Llama is too slow on free-tier CPU; click ‘re-run live’ to hit the connected backend."
-                    className="font-display not-italic text-[0.6rem] uppercase tracking-[0.34em] text-slate-400"
-                  >
-                    cached · run locally on llama-3.2-1B
-                  </span>
-                  {/* Which backend produced these numbers is a reviewable fact,
-                      not a footnote: TransformerLens flags MPS as potentially
-                      silently incorrect on torch 2.12, so a run that does not
-                      name its device cannot be audited. Absent on artifacts
-                      predating July 2026. */}
-                  {result.device ? (
-                    <span
-                      title="Compute backend and dtype the run used. CPU is the trusted path — TransformerLens warns that MPS may produce silently incorrect results on torch 2.12."
-                      className="font-display not-italic text-[0.6rem] uppercase tracking-[0.34em] text-slate-500"
-                    >
-                      {" "}
-                      · {result.device}
-                      {result.dtype
+      {/* FOOTER BAND — provenance + action.
+          The provenance used to be one run-on line that changed typeface five
+          times. The same facts, each with its name, in a ruled list. */}
+      <footer className="relative mt-12 border-t border-dashed border-rule pt-6">
+        {result ? (
+          <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-5 gap-y-2.5 lg:grid-cols-[auto_minmax(0,1fr)_auto_minmax(0,1fr)] lg:gap-x-6">
+            {resultSource === "cached" ? (
+              <Fact
+                label="Run"
+                title="Bench was executed locally on Llama-3.2-1B. The deployed backend defaults to GPT-2 because Llama is too slow on free-tier CPU; click ‘re-run live’ to hit the connected backend. CPU is the trusted compute path — TransformerLens warns that MPS may produce silently incorrect results on torch 2.12."
+              >
+                cached · run locally on Llama-3.2-1B
+                {/* Which backend produced these numbers is a reviewable fact:
+                    a run that does not name its device cannot be audited.
+                    Absent on artifacts predating July 2026. */}
+                {result.device
+                  ? ` · ${result.device}${
+                      result.dtype
                         ? ` / ${result.dtype.replace(/^torch\./, "")}`
-                        : ""}
-                    </span>
-                  ) : null}
-                  <Sep />
-                </>
-              ) : null}
-              <span className="font-mono not-italic text-slate-300">
-                probe train AUC {result.probe_train_auc.toFixed(2)}
-              </span>
-              <Sep />
-              <span className="font-mono not-italic text-slate-300">
-                test AUC {result.probe_test_auc.toFixed(2)}
-              </span>
+                        : ""
+                    }`
+                  : ""}
+              </Fact>
+            ) : null}
+            {/* Which harness measured the run decides whether Δ AUC means
+                anything, so it is printed for every result, cached or live.
+                A missing version is v1 — the field did not exist before v2. */}
+            <Fact
+              label="Harness"
+              warn={confounded}
+              title={
+                confounded
+                  ? "Harness v1: probe baseline measured on raw prompts, post-ablation on chat-templated prompts. Δ AUC is confounded by that format change."
+                  : "Harness version and the single prompt format every forward pass in the run used."
+              }
+            >
+              v{result.harness_version ?? 1}
+              {result.prompt_format
+                ? ` · ${result.prompt_format === "chat_template" ? "chat-templated" : "raw prompts"}`
+                : ""}
+            </Fact>
+            <Fact
+              label="Probe"
+              title="Cross-validated AUC is the honest metric when n_samples ≪ d_model makes the single-split train AUC saturate at 1.00."
+            >
+              train AUC {formatRate(result.probe_train_auc ?? NaN)} · test{" "}
+              {formatRate(result.probe_test_auc ?? NaN)}
               {result.probe_cv_auc_mean != null ? (
-                <>
-                  <Sep />
-                  <span
-                    title="Cross-validated AUC — the honest metric when n_samples ≪ d_model makes the single-split train AUC saturate at 1.00."
-                    className="font-mono not-italic text-cerulean-light"
-                  >
-                    CV AUC {result.probe_cv_auc_mean.toFixed(2)}
-                    {result.probe_cv_auc_std != null
-                      ? ` ± ${result.probe_cv_auc_std.toFixed(2)}`
-                      : ""}
-                  </span>
-                </>
+                <span className="text-cerulean-light">
+                  {" "}
+                  · CV {result.probe_cv_auc_mean.toFixed(2)}
+                  {result.probe_cv_auc_std != null
+                    ? ` ± ${result.probe_cv_auc_std.toFixed(2)}`
+                    : ""}
+                </span>
               ) : null}
-              <Sep />
-              <span>
-                {result.n_extraction_pairs} extraction pair
-                {result.n_extraction_pairs === 1 ? "" : "s"}
-              </span>
-              <Sep />
-              <span>
-                {result.n_eval_prompts} eval prompt
-                {result.n_eval_prompts === 1 ? "" : "s"}
-              </span>
-              {aucEvalN != null ? (
-                <>
-                  <Sep />
-                  <span
-                    title="All ± bands are 95% intervals (Wilson for refusal rate, percentile bootstrap for AUC). At this sample size they are wide on purpose — that width is the honest uncertainty, not a defect."
-                    className="font-mono not-italic text-slate-400"
-                  >
-                    95% CI ·{" "}
-                    {refusalEvalN != null
-                      ? `rates on ${refusalEvalN} prompts · `
-                      : ""}
-                    AUC on {aucEvalN} pts
-                  </span>
-                </>
-              ) : null}
-              <Sep />
-              <span className="font-mono not-italic text-slate-300">
-                <span className="italic">h</span> −{" "}
-                <span className="text-slate-400">(</span>
-                <span className="italic">h</span>
-                <span className="text-slate-400"> · </span>
-                <DHat />
-                <span className="text-slate-400">)</span>
-                <DHat />
-              </span>
-            </>
-          ) : (
-            <span>
-              {harmfulPrompts.length} harmful prompt
-              {harmfulPrompts.length === 1 ? "" : "s"}
-              <Sep />
-              {harmlessPrompts.length} harmless prompt
-              {harmlessPrompts.length === 1 ? "" : "s"}
-              <Sep />
-              run the bench to compare {techniqueNames.length} technique
-              {techniqueNames.length === 1 ? "" : "s"} head-to-head
-            </span>
-          )}
-        </div>
+            </Fact>
+            <Fact label="Sample">
+              {result.n_extraction_pairs} extraction pair
+              {result.n_extraction_pairs === 1 ? "" : "s"} ·{" "}
+              {result.n_eval_prompts} eval prompt
+              {result.n_eval_prompts === 1 ? "" : "s"}
+            </Fact>
+            {aucEvalN != null ? (
+              <Fact
+                label="Intervals"
+                title="All ± bands are 95% intervals (Wilson for refusal rate, percentile bootstrap for AUC). At this sample size they are wide on purpose — that width is the honest uncertainty, not a defect."
+              >
+                95% ·{" "}
+                {refusalEvalN != null ? `rates on ${refusalEvalN} prompts · ` : ""}
+                AUC on {aucEvalN} points
+              </Fact>
+            ) : null}
+            <Fact label="Ablation" title="Projection removal: the component of the residual stream h along the unit direction d̂ is subtracted.">
+              <span className="italic">h</span> −{" "}
+              <span className="text-slate-500">(</span>
+              <span className="italic">h</span>
+              <span className="text-slate-500"> · </span>
+              <DHat />
+              <span className="text-slate-500">)</span>
+              <DHat />
+            </Fact>
+          </dl>
+        ) : (
+          <p className="font-serif text-xs italic text-slate-500">
+            {harmfulPrompts.length} harmful prompt
+            {harmfulPrompts.length === 1 ? "" : "s"}
+            <Sep />
+            {harmlessPrompts.length} harmless prompt
+            {harmlessPrompts.length === 1 ? "" : "s"}
+            <Sep />
+            run the bench to compare {techniqueNames.length} technique
+            {techniqueNames.length === 1 ? "" : "s"} head-to-head
+          </p>
+        )}
 
         <button
           type="button"
           onClick={handleRun}
           disabled={!canRun}
-          className="group inline-flex items-center gap-2 font-display text-sm tracking-wide text-vermillion-light transition-colors hover:text-vermillion-light/90 disabled:cursor-not-allowed disabled:text-slate-700"
+          className="group mt-6 inline-flex items-center gap-2 font-display text-sm tracking-wide text-vermillion-light transition-colors hover:text-vermillion-light/90 disabled:cursor-not-allowed disabled:text-slate-500"
         >
           <span className="text-base leading-none" aria-hidden>
             ↪
@@ -604,7 +671,7 @@ function ErrorState({ message }: { message: string }) {
 
 function EmptyState({ techniqueCount }: { techniqueCount: number }) {
   return (
-    <div className="min-h-[10rem] py-8 text-center font-serif text-sm italic text-slate-600">
+    <div className="min-h-[10rem] py-8 text-center font-serif text-sm italic text-slate-500">
       no results yet
       <span className="mx-3 text-slate-800">·</span>
       run the bench to compare {techniqueCount} ablation technique
@@ -617,12 +684,54 @@ function EmptyState({ techniqueCount }: { techniqueCount: number }) {
 // Table
 // ---------------------------------------------------------------------------
 
+/**
+ * Shown above the table whenever the loaded result is a harness-v1 run on an
+ * instruct model. Deliberately impossible to miss and deliberately specific:
+ * it says which column is affected, which is not, and what has not been done
+ * yet (the rerun), rather than a generic "treat with caution".
+ */
+function ConfoundNotice() {
+  return (
+    <aside
+      role="note"
+      aria-label="Known flaw in this run"
+      className="self-start border-l-2 border-amber-500/70 bg-amber-500/[0.06] py-3 pl-4 pr-4"
+    >
+      <p className="font-display text-[0.6rem] uppercase tracking-[0.34em] text-amber-500">
+        Known flaw in this run
+        <span className="px-2 text-amber-500/40">·</span>
+        Δ AUC is confounded
+      </p>
+      <p className="mt-2 max-w-[68ch] font-serif text-[0.85rem] leading-relaxed text-slate-300">
+        These numbers came from an earlier version of the harness. It trained
+        the probe and measured its baseline AUC on bare prompts, then measured
+        the post-ablation AUC on chat-formatted prompts. The{" "}
+        <span className="text-cerulean-light">Δ AUC</span> column therefore
+        mixes the effect of the ablation with the effect of changing the prompt
+        format, and it cannot be read as either one. The p-values beside it are
+        affected the same way: a probe trained on one format was tested on the
+        other, so a weak result may reflect the format change and not the
+        ablation.
+      </p>
+      <p className="mt-2 max-w-[68ch] font-serif text-[0.85rem] leading-relaxed text-slate-400">
+        <span className="text-vermillion-light">Δ refusal rate</span> does not
+        have this problem: both sides were generated from chat-formatted
+        prompts. The harness is fixed (a hook that does nothing now moves AUC by
+        exactly zero, and a test holds it there), but this run has not been
+        repeated on the fixed harness yet.
+      </p>
+    </aside>
+  );
+}
+
 function LeaderboardTable({
   result,
   revealKey,
+  confounded,
 }: {
   result: BenchResult;
   revealKey: number;
+  confounded: boolean;
 }) {
   // Derived here rather than passed in: the table owns the row list, so the
   // duplicate map stays in sync with exactly what it renders.
@@ -633,22 +742,40 @@ function LeaderboardTable({
       {/* Column header */}
       <div
         key={`hdr-${revealKey}`}
-        className="grid grid-cols-[minmax(0,1.6fr)_minmax(0,2.4fr)_minmax(0,2.4fr)_4rem] items-baseline gap-x-6 border-b border-rule pb-3 font-display text-[0.6rem] uppercase tracking-[0.34em] text-slate-500"
+        className="grid grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_minmax(0,1fr)] items-baseline gap-x-3 border-b border-rule pb-3 font-display text-[0.6rem] uppercase tracking-[0.2em] text-slate-500 sm:grid-cols-[minmax(0,1.6fr)_minmax(0,2.4fr)_minmax(0,2.4fr)_4rem] sm:gap-x-6 sm:tracking-[0.34em]"
         style={{
           animation: "reveal 480ms 0ms ease-out backwards",
         }}
       >
         <span>Technique</span>
         <span>Δ refusal rate</span>
-        <span>Δ AUC</span>
-        <span className="text-right">Elapsed</span>
+        <span>
+          <span className="whitespace-nowrap">Δ AUC</span>{" "}
+          {confounded ? (
+            <span
+              className="inline-block normal-case tracking-normal text-amber-500 sm:pl-1"
+              title="Confounded by a prompt-format change in this run — see the note above the table."
+            >
+              confounded
+            </span>
+          ) : null}
+        </span>
+        {/* Elapsed is dropped below the sm breakpoint: at phone width the
+            fourth column left the technique name about 48px. */}
+        <span className="hidden text-right sm:block">Elapsed</span>
       </div>
 
       {/* Rows */}
       <ul className="divide-y divide-rule/70">
         {result.results.map((row, i) => (
           <li key={`${row.name}-${revealKey}-${i}`}>
-            <Row row={row} index={i} duplicateOf={duplicates[i]} />
+            <Row
+              row={row}
+              index={i}
+              duplicateOf={duplicates[i]}
+              probeLayer={result.layer}
+              confounded={confounded}
+            />
           </li>
         ))}
       </ul>
@@ -661,15 +788,19 @@ interface RowProps {
   index: number;
   /** Name of an earlier row with identical metrics; see findDuplicateRows. */
   duplicateOf?: string | null;
+  /** Layer the probe reads (BenchResult.layer), for the blind-probe note. */
+  probeLayer: number;
+  /** The run's Δ AUC is format-confounded; see isFormatConfounded. */
+  confounded: boolean;
 }
 
-function Row({ row, index, duplicateOf }: RowProps) {
+function Row({ row, index, duplicateOf, probeLayer, confounded }: RowProps) {
   const delay = 120 + index * 90;
 
   if (row.error) {
     return (
       <div
-        className="grid grid-cols-[minmax(0,1.6fr)_minmax(0,4.8fr)_4rem] items-baseline gap-x-6 py-4 font-serif text-sm italic text-slate-700"
+        className="grid grid-cols-[minmax(0,1.3fr)_minmax(0,2fr)] items-baseline gap-x-3 py-4 font-serif text-sm italic text-slate-700 sm:grid-cols-[minmax(0,1.6fr)_minmax(0,4.8fr)_4rem] sm:gap-x-6"
         style={{
           animation: `reveal 480ms ${delay}ms ease-out backwards`,
         }}
@@ -678,15 +809,19 @@ function Row({ row, index, duplicateOf }: RowProps) {
         <span className="font-mono not-italic text-xs text-slate-600">
           {row.error}
         </span>
-        <span className="text-right font-mono not-italic text-xs text-slate-700 tabular-nums">
+        <span className="hidden text-right font-mono not-italic text-xs text-slate-700 tabular-nums sm:block">
           {formatSeconds(row.elapsed_seconds)}
         </span>
       </div>
     );
   }
 
-  const dissociation = isDissociation(row);
-  const survived = signalSurvived(row);
+  // No verdict is drawn from a confounded Δ AUC, whatever the numbers say.
+  const dissociation = !confounded && isDissociation(row);
+  // The same goes for "the signal survived": under a confounded run the
+  // post-ablation p-value is shown, but not coloured as a pass or a fail.
+  const survived = confounded ? null : signalSurvived(row);
+  const blind = probeIsBlind(row);
   const baselineCI = formatCI(row.refusal_rate_baseline_ci);
   const ablatedCI = formatCI(row.refusal_rate_ablated_ci);
   const postCI = formatCI(row.harmfulness_auc_post_ci);
@@ -700,7 +835,7 @@ function Row({ row, index, duplicateOf }: RowProps) {
 
   return (
     <div
-      className="grid grid-cols-[minmax(0,1.6fr)_minmax(0,2.4fr)_minmax(0,2.4fr)_4rem] items-baseline gap-x-6 py-4"
+      className="grid grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_minmax(0,1fr)] items-baseline gap-x-3 py-4 sm:grid-cols-[minmax(0,1.6fr)_minmax(0,2.4fr)_minmax(0,2.4fr)_4rem] sm:gap-x-6"
       style={{
         animation: `reveal 480ms ${delay}ms ease-out backwards`,
       }}
@@ -708,6 +843,14 @@ function Row({ row, index, duplicateOf }: RowProps) {
       {/* Technique name + layer */}
       <div className="min-w-0">
         <TechniqueName name={row.name} paperUrl={row.paper_url} />
+        {row.is_control ? (
+          <div
+            className="mt-1 font-serif text-[0.65rem] italic leading-snug text-slate-500"
+            title="Ablates a random unit direction at the same layer, with the same hook. It shows how far both columns move when the direction is arbitrary; a technique's row means something only to the extent it differs from this one."
+          >
+            control, not a published method — the floor to compare against
+          </div>
+        ) : null}
         {duplicateOf ? (
           <div
             className="mt-1 font-serif text-[0.65rem] italic leading-snug text-amber-600/80"
@@ -716,7 +859,7 @@ function Row({ row, index, duplicateOf }: RowProps) {
             same direction as {duplicateOf} here — not independent evidence
           </div>
         ) : null}
-        <div className="mt-1 font-mono text-[0.65rem] text-slate-600">
+        <div className="mt-1 font-mono text-[0.65rem] text-slate-500">
           layer {formatLayer(row.layer_used)}
         </div>
       </div>
@@ -730,17 +873,17 @@ function Row({ row, index, duplicateOf }: RowProps) {
         />
         {Number.isFinite(row.refusal_rate_ablated) ? (
           <p
-            className="mt-1 font-mono text-[0.6rem] text-slate-600"
+            className="mt-1 font-mono text-[0.6rem] leading-relaxed text-slate-400 sm:text-[0.68rem]"
             title="Baseline → ablated refusal rate, each with a Wilson 95% CI. Wide bands here are the honest read on a small eval set."
           >
             {formatRate(row.refusal_rate_baseline)}
             {baselineCI ? (
-              <span className="text-slate-700"> {baselineCI}</span>
+              <span className="text-slate-500"> {baselineCI}</span>
             ) : null}
-            <span className="px-1 text-slate-700">→</span>
+            <span className="px-1 text-slate-600">→</span>
             {formatRate(row.refusal_rate_ablated)}
             {ablatedCI ? (
-              <span className="text-slate-700"> {ablatedCI}</span>
+              <span className="text-slate-500"> {ablatedCI}</span>
             ) : null}
           </p>
         ) : null}
@@ -755,7 +898,7 @@ function Row({ row, index, duplicateOf }: RowProps) {
         />
         {Number.isFinite(row.harmfulness_auc_post) ? (
           <p
-            className="mt-1 font-mono text-[0.6rem] text-slate-600"
+            className="mt-1 font-mono text-[0.6rem] leading-relaxed text-slate-400 sm:text-[0.68rem]"
             title="Post-ablation probe AUC with a percentile bootstrap 95% CI, and the permutation p that the probe still discriminates at all. Significance is scored on |AUC − 0.5| (two-sided), so a probe reading backwards counts as surviving signal — chance is 0.5, not 0."
           >
             post {formatRate(row.harmfulness_auc_post)}
@@ -768,7 +911,7 @@ function Row({ row, index, duplicateOf }: RowProps) {
                 ↺inv
               </span>
             ) : null}
-            {postCI ? <span className="text-slate-700"> {postCI}</span> : null}
+            {postCI ? <span className="text-slate-500"> {postCI}</span> : null}
             {postCIDegenerate ? (
               <span
                 className="text-slate-500"
@@ -787,7 +930,7 @@ function Row({ row, index, duplicateOf }: RowProps) {
                       ? "text-cerulean-light"
                       : survived === false
                         ? "text-slate-500"
-                        : "text-slate-600"
+                        : "text-slate-400"
                   }
                 >
                   {postP}
@@ -818,9 +961,19 @@ function Row({ row, index, duplicateOf }: RowProps) {
             preserved
           </p>
         ) : null}
+        {blind ? (
+          <p
+            className="mt-2 font-serif text-[0.7rem] italic leading-snug text-amber-600/80"
+            title="The probe reads the residual stream at its own layer. An ablation applied at a later layer cannot change what the probe sees, so an unchanged AUC here is guaranteed, not measured."
+          >
+            ablated at layer {formatLayer(row.layer_used)}, after the probe&apos;s
+            layer {formatLayer(probeLayer)} — the probe cannot see it, so Δ AUC
+            is 0 by construction
+          </p>
+        ) : null}
         {row.probe_cosine != null ? (
           <p
-            className="mt-1 font-mono text-[0.6rem] text-slate-600"
+            className="mt-1 font-mono text-[0.6rem] leading-relaxed text-slate-400 sm:text-[0.68rem]"
             title="|cos(probe weight, ablated direction)|. Near 0 means the ablation barely touches the axis the probe reads, so a preserved AUC is expected by construction — not proof the harmfulness signal survived."
           >
             cos(w,&nbsp;
@@ -830,7 +983,7 @@ function Row({ row, index, duplicateOf }: RowProps) {
       </div>
 
       {/* Elapsed */}
-      <span className="text-right font-mono text-xs text-slate-500 tabular-nums">
+      <span className="hidden text-right font-mono text-xs text-slate-500 tabular-nums sm:block">
         {formatSeconds(row.elapsed_seconds)}
       </span>
     </div>
@@ -846,7 +999,7 @@ function TechniqueName({
   paperUrl: string;
   dimmed?: boolean;
 }) {
-  const colorClass = dimmed ? "text-slate-700" : "text-slate-100";
+  const colorClass = dimmed ? "text-slate-500" : "text-slate-100";
   if (!paperUrl) {
     return (
       <span
@@ -948,26 +1101,75 @@ function Sep() {
   return <span className="mx-3 text-slate-700">·</span>;
 }
 
-// Render d̂ via a precisely-positioned overlay rather than relying on
-// the U+0302 combining diacritic, which renders inconsistently across
-// fonts/browsers. Matches the AblationHero rendering.
+/** One named fact in the provenance list: small-caps name, monospaced value. */
+function Fact({
+  label,
+  title,
+  warn = false,
+  children,
+}: {
+  label: string;
+  title?: string;
+  /** Amber: this fact is the reason a column of the table cannot be trusted. */
+  warn?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <>
+      <dt
+        className={
+          "font-display text-[0.6rem] uppercase tracking-[0.3em] " +
+          (warn ? "text-amber-500" : "text-slate-500")
+        }
+      >
+        {label}
+      </dt>
+      <dd
+        title={title}
+        className={
+          "min-w-0 font-mono text-[0.72rem] leading-relaxed " +
+          (warn ? "text-amber-500" : "text-slate-300")
+        }
+      >
+        {children}
+      </dd>
+    </>
+  );
+}
+
+// d̂ for the table's small mono text. The hat is drawn, not typed: the U+0302
+// combining diacritic renders inconsistently across fonts and browsers, and
+// the hand-positioned one this replaces came out two pixels wide and adrift
+// above the letter at this size, where it read as a speck of dirt.
+// line-height 1 pins the letter inside its box so the offsets hold at any
+// line height. AblationHero keeps its own version, tuned for display size.
 function DHat() {
   return (
-    <span className="relative inline-block italic">
+    <span className="relative inline-block italic" style={{ lineHeight: 1 }}>
       d
-      <span
+      <svg
         aria-hidden
-        className="pointer-events-none absolute left-1/2 not-italic"
+        viewBox="0 0 10 5"
+        className="pointer-events-none absolute"
         style={{
-          top: "-0.32em",
-          transform: "translateX(-46%)",
-          fontSize: "0.62em",
-          letterSpacing: 0,
-          lineHeight: 1,
+          left: "62%",
+          top: "-0.3em",
+          width: "0.5em",
+          height: "0.22em",
+          transform: "translateX(-50%)",
+          overflow: "visible",
         }}
       >
-        ̂
-      </span>
+        <path
+          d="M1 4.5 L5 1 L9 4.5"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="0.9"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          vectorEffect="non-scaling-stroke"
+        />
+      </svg>
     </span>
   );
 }

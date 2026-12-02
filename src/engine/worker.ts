@@ -578,6 +578,7 @@ const workerAPI: ModelWorkerAPI = {
       text: generatedText,
       tokens: allTokens,
       tokenIds: currentInputIds,
+      newTokenCount: newTokens.length,
       attentions:
         collectedAttentions.length > 0 ? collectedAttentions : undefined,
       hiddenStates:

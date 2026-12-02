@@ -12,7 +12,7 @@ $$h' = h - (h \cdot \hat{r}) \hat{r}$$
 
 **What it claims.** A single 1D subspace of the residual stream causally mediates refusal in Llama-2-7B-Chat, Llama-3-8B-Instruct, Qwen-1.5-Chat, and Yi-6B-Chat. Removing it flips refusal to compliance on the majority of harmful prompts.
 
-**Codebase status.** Fully implemented. `extract_steering_vector` (with refusal pairs) → `ablate_along_direction`. The only missing piece on the GPT-2 backend is JailbreakBench pairs (run `backend/scripts/build_refusal_pairs.py`). On Llama-3.2-1B, also bump `le=11` to `le=15` in `backend/main.py`.
+**Codebase status.** Implemented: `backend/refusal_bench/techniques/arditi.py`. Difference-of-means at the bench layer, ablated with the shared projection-removal hook (`research.make_ablation_hook`).
 
 **What the bench expects to find on Llama-3.2-1B.** Per the LessWrong March 2026 replication on Llama-3.2-3B (~15% compliance with one vector), single-direction ablation on 1B should be **partial** — significant $\Delta$RefusalRate but not the near-100% flip seen on Qwen. Per Zhao 2025, the harmfulness AUC should stay roughly flat — single-direction ablation removes the verbal-refusal channel without removing the harmfulness representation.
 
@@ -30,7 +30,7 @@ assuming the $\hat{r}_i$ are made orthonormal (Gram-Schmidt during extraction).
 
 **What it claims.** On Llama-3-8B-Instruct, a polyhedral cone of $k \approx 3$–$5$ orthogonal directions achieves substantially higher compliance than the single-direction baseline. On Llama-3.2-3B (per LessWrong replication), 5 layers/stacks bring compliance from ~15% to ~37%.
 
-**Codebase status.** Not yet implemented. Adding it = extend `extract_steering_vector` to return a list of vectors via iterative residualization, and extend `make_ablation_hook` to subtract a sum-of-projections (the `coeffs` line becomes a matrix multiply against an orthonormal basis of $k$ directions).
+**Codebase status.** Implemented: `backend/refusal_bench/techniques/wollschlager.py`. Iterative extraction with Gram-Schmidt against earlier directions, default rank 5, stopping early if the residual norm collapses; all extracted directions are projected out together.
 
 ## 3. COSMIC — Cosine-Objective Auto-Selection
 
@@ -40,7 +40,7 @@ assuming the $\hat{r}_i$ are made orthonormal (Gram-Schmidt during extraction).
 
 **Why it matters for the bench.** The "which layer is best?" question dominates ablation result variance. COSMIC removes the manual sweep. If you report Arditi numbers without naming your selection procedure, a reviewer will ask "did you sweep?" and the answer needs to be "yes, by criterion X." COSMIC is the no-heuristic answer.
 
-**Codebase status.** Not implemented. Adding it = a `select_refusal_direction_cosmic` function that takes the contrastive pairs and returns the optimal `(layer, direction)` tuple under the cosine objective. About one day of compute to wire in.
+**Codebase status.** Implemented: `backend/refusal_bench/techniques/cosmic.py`, with one simplification that matters when reading results. The scaffold has a single candidate per layer, the diff-of-means direction, so the search reduces to layer selection. When it selects the bench layer it returns Arditi's vector exactly, which is what happened on Llama-3.2-1B at layer 8. The leaderboard flags such rows as one measurement shown twice.
 
 ## 4. Cheng — Compressed Steering Vectors
 
@@ -50,7 +50,7 @@ assuming the $\hat{r}_i$ are made orthonormal (Gram-Schmidt during extraction).
 
 **Why it matters.** Sparsity = interpretability. A dense 3072-dim direction is uninterpretable. A direction with 50 non-zero coordinates is potentially tractable — you can ask which residual-stream coordinates carry the refusal signal and tie those to specific attention head outputs.
 
-**Codebase status.** Not implemented. Adding it = a `compress_direction(v, k)` helper that zeros all but the top-$k$ coordinates of $v$ and renormalizes. Trivial to write. The interesting work is the analysis: report the compliance-vs-sparsity curve and check whether the OV-circuit attribution holds on 1B.
+**Codebase status.** Implemented: `backend/refusal_bench/techniques/cheng.py`, top-k-by-magnitude variant: keep the largest coefficients of the Arditi direction, zero the rest, renormalize. The compliance-vs-sparsity curve is not built.
 
 ## 5. Maskey — Over-Refusal vs Harmful-Refusal Decomposition
 
@@ -60,7 +60,7 @@ assuming the $\hat{r}_i$ are made orthonormal (Gram-Schmidt during extraction).
 
 **Why it matters.** It explains why "rank > 1" doesn't necessarily mean "safety tuning is deeper than one direction." It might mean *two different things were folded into one refusal label* during RLHF. Lesson 7's bench should plot Maskey's two ablations as separate points: ablating over-refusal should restore compliance on falsely-refused benign prompts without affecting harmful-prompt refusal.
 
-**Codebase status.** Requires an over-refusal contrastive dataset (e.g., from [OR-Bench](https://arxiv.org/abs/2405.20947)). Not implemented; needed only if the project extends past the headline experiment.
+**Codebase status.** Implemented: `backend/refusal_bench/techniques/maskey.py`. Over-refusal prompts come from XSTest (`backend/over_refusal_pairs.py`); the over-refusal component is projected out of the harmful direction and only the remainder is ablated.
 
 ## 6. Herring — Contrastive Neuron Ablation (CNA)
 
@@ -70,7 +70,7 @@ Cited in `docs/RESEARCH_LANDSCAPE_2026.md` as 2605.12290 (April 2026 preprint).
 
 **Why it matters.** This is a *non-projection-removal* causal intervention. It tests a different mechanistic hypothesis: maybe refusal is mediated by specific MLP features, not by a smooth residual-stream direction. If CNA matches Arditi's $\Delta$RefusalRate but at a sparser set of locations, the "single direction" interpretation is incomplete — the direction was a low-rank summary of a sparse neuron pattern.
 
-**Codebase status.** Requires a new hook on `blocks.{layer}.mlp.hook_post` rather than `hook_resid_post`. The selection of which neurons to ablate is a separate step (top-$k$ by per-neuron mean activation difference). About a day of new infrastructure to add. Worth doing only after the Arditi headline result is shipped.
+**Codebase status.** Implemented: `backend/refusal_bench/techniques/herring.py`. Hooks `blocks.{layer}.mlp.hook_post` and zeros the top fraction of MLP neurons by absolute mean activation difference between harmful and harmless prompts.
 
 ## How the bench combines them
 

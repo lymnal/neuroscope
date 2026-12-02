@@ -4,7 +4,7 @@ import { Component, type ErrorInfo, type ReactNode } from "react";
  * Catches render-time throws so one bad panel degrades instead of blanking
  * the page.
  *
- * The panels below §II each depend on some combination of WebGPU, a 500 MB
+ * The panels below §II each depend on some combination of WebAssembly, a 500 MB
  * model load, and a free-tier backend that may be mid-cold-start. Any of those
  * can produce a shape the renderer did not expect. Without a boundary React
  * unmounts the whole tree on the first throw, and a visitor who came to read

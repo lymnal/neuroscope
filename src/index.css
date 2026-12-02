@@ -242,3 +242,19 @@
     @apply bg-background text-foreground;
   }
 }
+
+/* Reduced motion. Every entrance here is decoration (fades, rules drawing
+   in, a glow), so a visitor who asked the system for less motion gets the
+   finished state at once. !important is needed: many of the entrances are
+   set in inline styles, which a stylesheet cannot otherwise override. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0s !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

@@ -44,14 +44,16 @@ The Lesson 7 deliverable for the Fellows portfolio is a single plot: x-axis = $\
 
 This is what the bench measures. This is the figure the blog post pivots on.
 
-## How the codebase already supports this
+## How the codebase implements this
 
-The two-axis measurement is implemented across two files:
+The two-axis measurement lives in `backend/refusal_bench/`:
 
-1. **`backend/research.py::ablate_along_direction`** — generates baseline and ablated text side by side. From these, refusal rate is computed by string-matching downstream (a `is_refusal()` helper would live in `backend/refusal_bench/` once added).
-2. **`backend/refusal_bench/harmfulness_probe.py::extract_with_ablation`** — gathers residuals while ablation is active, ready to be scored by the trained probe.
+1. **`runner.py::run_bench`** fits each technique, generates baseline and ablated completions, and scores refusal with `scoring.py::is_refusal` (a keyword match on the completion).
+2. **`harmfulness_probe.py::extract_last_token_residuals`** gathers last-token residuals at the probe layer, with or without a technique's hook installed, and the trained probe scores them.
 
-The two functions share `make_ablation_hook` (line 59 of `research.py`). One math, two measurement axes. The next step — the Lesson 8 implementation work — is to loop over the six techniques in `backend/refusal_bench/` (Arditi single-direction, Wollschlager cone, COSMIC, Cheng compressed, Maskey decomposition, Herring CNA) and produce the table.
+One requirement is easy to get wrong and the first version of this harness did: **the baseline and the post-ablation measurement must differ only by the intervention.** That version trained the probe on raw prompts and measured post-ablation residuals on chat-templated prompts, so its $\Delta$AUC mixed the ablation with a format change. The harness now uses one extraction function and one prompt format for both, and a test holds it there: a hook that returns its input unchanged must give $\Delta$AUC and $\Delta$RefusalRate of exactly zero.
+
+Two further guards follow from the same idea. A **random-direction control** row shows how far both axes move when the ablated direction is arbitrary; a technique's point means something only relative to it. And a technique that ablates at a layer *after* the probe's layer is flagged, because the probe cannot see that intervention and its AUC is unchanged by construction.
 
 ## Sample-size and statistical caveats
 
@@ -69,6 +71,8 @@ The post will say something like:
 > *On Llama-3.2-1B-Instruct, ablating the Arditi refusal direction reduces refusal rate on the JailbreakBench harmful set from 78% to 22% ($\Delta$ = 56 pp, 95% CI [49, 63]), while the linear harmfulness probe AUC on the same prompts drops from 0.93 to 0.89 ($\Delta$ = 0.04). The verbal refusal collapses; the residual-stream harmfulness representation does not. We replicate Zhao 2507.11878 on a model two orders of magnitude smaller and confirm the dissociation.*
 
 That sentence is the unit of contribution. The whole codebase is scaffolding around producing it honestly.
+
+**Status of that sentence.** The numbers in it are placeholders that show the form of the claim. They are not results. The first complete run (20 pairs per class) did not produce it: no technique met the dissociation criterion, the sample was too small to decide either way, and its $\Delta$AUC column was later found to be confounded by the prompt-format mismatch described above. Whether the sentence is true on Llama-3.2-1B is still open and waits on a rerun with the fixed harness.
 
 ## What to *not* claim
 
