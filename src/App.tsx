@@ -8,6 +8,7 @@ import TokenImportance from "./components/TokenImportance";
 import SteeringPanel from "./components/SteeringPanel";
 import RefusalBenchLeaderboard from "./components/RefusalBenchLeaderboard";
 import WelcomeDeck from "./components/WelcomeDeck";
+import StartHere from "./components/StartHere";
 import SectionNav, { type NavSection } from "./components/SectionNav";
 import DefinedTerm from "./components/DefinedTerm";
 import TryThis from "./components/TryThis";
@@ -164,14 +165,17 @@ export default function App() {
   const hasRun = telemetry !== null;
   const backendReady = backendStatus === "connected";
 
-  const needsModel = modelReady ? undefined : "load GPT-2 — the button above";
-  const needsRun = hasRun ? undefined : "press generate in §I";
+  const needsRun = hasRun
+    ? undefined
+    : modelReady
+      ? "press “write” in §I"
+      : "GPT-2 in this tab: the third choice in §I";
   const needsBackend = backendReady
     ? undefined
     : "the analysis backend to wake up";
 
   const navSections: NavSection[] = [
-    { id: "sec-prompt", number: "I", label: "Prompt", blockedBy: needsModel },
+    { id: "sec-prompt", number: "I", label: "Start", blockedBy: undefined },
     {
       id: "sec-generation",
       number: "II",
@@ -221,15 +225,35 @@ export default function App() {
           backendModel={backendModel}
         />
 
+        {/* The sentence and the three questions come before the reading
+            matter. The page used to open on two columns of prose and a 500 MB
+            download, with the first thing a visitor could do a screen and a
+            half down. */}
+        <Section
+          id="sec-prompt"
+          number="I"
+          title="Start with a sentence"
+          tryThis={{
+            hint: "pick an example, then one of the three questions",
+            outcome:
+              "each one opens the section that answers it. The same sentence feeds every section below.",
+          }}
+        >
+          <StartHere
+            prompt={prompt}
+            onPromptChange={setPrompt}
+            modelStatus={status}
+            loadProgress={loadProgress}
+            onLoadModel={() => loadModel("Xenova/gpt2")}
+            onGenerate={handleGenerate}
+            isGenerating={isGenerating}
+            backendReady={backendReady}
+          />
+        </Section>
+
         <WelcomeDeck />
 
         <SectionNav sections={navSections} />
-
-        <LoadGate
-          modelStatus={status}
-          loadProgress={loadProgress}
-          onLoadModel={() => loadModel("Xenova/gpt2")}
-        />
 
         {backendError && backendStatus !== "waking" && (
           <div className="mb-16 border-l-2 border-amber-500/60 bg-paper/30 px-5 py-4">
@@ -241,31 +265,6 @@ export default function App() {
             </p>
           </div>
         )}
-
-        <Section
-          id="sec-prompt"
-          number="I"
-          title="Prompt"
-          blockedBy={needsModel}
-          tryThis={{
-            hint: "type 'The Eiffel Tower is located in' and press generate",
-            outcome:
-              "everything downstream — attention heads, layer-by-layer predictions, ablations — keys off this one sentence",
-          }}
-        >
-          <PromptInput value={prompt} onChange={setPrompt} />
-          <PrimaryAction
-            onClick={handleGenerate}
-            disabled={status !== "ready" || isGenerating}
-            loading={isGenerating}
-          >
-            {status !== "ready"
-              ? "load the model to enable inference"
-              : isGenerating
-                ? "running inference"
-                : "generate & analyze in this tab"}
-          </PrimaryAction>
-        </Section>
 
         {/* Always rendered. Gating this on `genText || stats` meant a
             first-time visitor read I, III, IV, V… and reasonably concluded a
@@ -453,8 +452,9 @@ function Masthead({ modelStatus, backendStatus, backendModel }: MastheadProps) {
         </h1>
 
         <p className="mt-3 max-w-2xl font-serif text-base italic leading-relaxed text-slate-400 sm:text-lg">
-          A browser-resident reading room for GPT-2&apos;s internals — extract
-          activations, project them out, watch the model change its mind.
+          Type the start of a sentence and watch a small language model decide
+          what comes next: where it looks, what it guesses at each step, and
+          how its answer changes when you reach inside.
         </p>
       </div>
 
@@ -505,122 +505,6 @@ function Masthead({ modelStatus, backendStatus, backendModel }: MastheadProps) {
         />
       </div>
     </header>
-  );
-}
-
-// ──────────────────────────────────────────────────────────────
-// LoadGate — the one action a newcomer must take, made unmissable
-//
-// This used to be a 13px text link in the top-right corner of the status
-// row: the highest-stakes control on the page styled as the lowest-priority
-// one, with no hint that clicking it pulls ~500 MB. Everything below §I is
-// inert until it is pressed, so it now sits in the reading column at full
-// width and says what it costs before you commit.
-// ──────────────────────────────────────────────────────────────
-
-function LoadGate({
-  modelStatus,
-  loadProgress,
-  onLoadModel,
-}: {
-  modelStatus: "idle" | "loading" | "ready" | "error";
-  loadProgress: number;
-  onLoadModel: () => void;
-}) {
-  if (modelStatus === "ready") return null;
-
-  return (
-    <div className="mb-16 border border-rule bg-paper/40 px-6 py-6 sm:px-8 sm:py-7">
-      {modelStatus === "idle" && (
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-          <div className="max-w-xl">
-            <p className="font-display text-lg text-graphite">
-              Start here — load GPT-2 into this browser tab.
-            </p>
-            <p className="mt-1.5 font-serif text-sm italic leading-relaxed text-slate-400">
-              A one-time ~500 MB download, cached by the browser afterwards.
-              Usually 30&nbsp;s–2&nbsp;min. Generation in §I–II processes your
-              prompt on this device, in WebAssembly.
-            </p>
-            {/* The download gates §I–II only. Without saying so, a first-time
-                reader meets a 500 MB wall in front of a page whose headline
-                result needs no download at all — and some of them leave. */}
-            <p className="mt-3 font-serif text-sm leading-relaxed text-slate-500">
-              Not now?{" "}
-              <a
-                href="#sec-logit-lens"
-                className="text-slate-400 underline decoration-slate-700 underline-offset-4 hover:text-vermillion-light"
-              >
-                §IV–VI
-              </a>{" "}
-              run on the analysis backend instead, and{" "}
-              <a
-                href="#sec-bench"
-                className="text-slate-400 underline decoration-slate-700 underline-offset-4 hover:text-vermillion-light"
-              >
-                §VII — the refusal bench
-              </a>{" "}
-              is already on this page. The download only gates §I–II.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onLoadModel}
-            className="group inline-flex flex-shrink-0 items-center gap-2 border border-vermillion/50 px-5 py-3 font-display text-base text-vermillion-light transition-colors hover:border-vermillion-light hover:bg-vermillion/10"
-          >
-            <span className="text-lg leading-none" aria-hidden>
-              ↪
-            </span>
-            load gpt-2 · 124M
-          </button>
-        </div>
-      )}
-
-      {modelStatus === "loading" && (
-        <div>
-          <div className="flex items-baseline justify-between gap-4">
-            <p className="font-display text-lg text-graphite">
-              Downloading GPT-2 weights…
-            </p>
-            <span className="font-mono text-sm tabular-nums text-cerulean-light">
-              {loadProgress.toFixed(0)}%
-            </span>
-          </div>
-          <div className="mt-4 h-px w-full overflow-hidden bg-rule">
-            <div
-              className="h-full bg-cerulean transition-all duration-300"
-              style={{ width: `${loadProgress}%` }}
-            />
-          </div>
-          <p className="mt-3 font-serif text-sm italic text-slate-500">
-            First visit only — the browser caches the weights for next time.
-          </p>
-        </div>
-      )}
-
-      {modelStatus === "error" && (
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-          <div className="max-w-xl">
-            <p className="font-display text-lg text-vermillion-light">
-              The model failed to load.
-            </p>
-            <p className="mt-1.5 font-serif text-sm italic leading-relaxed text-slate-400">
-              This usually means the download was interrupted or the tab ran
-              out of memory. The model runs in WebAssembly, which every current
-              browser supports. Everything below that reads from the backend or
-              the cached bench still works.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onLoadModel}
-            className="group inline-flex flex-shrink-0 items-center gap-2 border border-rule px-5 py-3 font-display text-base text-slate-300 transition-colors hover:border-vermillion-light hover:text-vermillion-light"
-          >
-            retry
-          </button>
-        </div>
-      )}
-    </div>
   );
 }
 
@@ -721,65 +605,6 @@ function Section({
 }
 
 // ──────────────────────────────────────────────────────────────
-// Prompt — large editorial textarea
-// ──────────────────────────────────────────────────────────────
-
-function PromptInput({
-  value,
-  onChange,
-}: {
-  value: string;
-  onChange: (v: string) => void;
-}) {
-  return (
-    <div className="relative mb-6">
-      <span className="label-caps absolute -top-3 left-0 bg-ink px-2 text-slate-500">
-        prompt
-      </span>
-      <textarea
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        rows={3}
-        className="w-full resize-none border border-rule bg-paper px-5 py-4 font-mono text-base leading-relaxed text-graphite placeholder:italic placeholder:text-slate-700 focus:border-vermillion focus:outline-none"
-        placeholder="type a prompt to investigate…"
-      />
-    </div>
-  );
-}
-
-// ──────────────────────────────────────────────────────────────
-// PrimaryAction — editorial text-link button
-// ──────────────────────────────────────────────────────────────
-
-function PrimaryAction({
-  onClick,
-  disabled,
-  loading,
-  children,
-}: {
-  onClick: () => void;
-  disabled: boolean;
-  loading: boolean;
-  children: ReactNode;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={disabled}
-      className="group inline-flex items-center gap-2 font-display text-base italic text-vermillion-light transition-colors hover:text-vermillion-light/90 disabled:cursor-not-allowed disabled:text-slate-500"
-    >
-      <span className="text-lg leading-none" aria-hidden>
-        {loading ? "·" : "↪"}
-      </span>
-      <span className="border-b border-dotted border-vermillion/40 pb-px group-hover:border-vermillion-light group-disabled:border-slate-800">
-        {children}
-      </span>
-    </button>
-  );
-}
-
-// ──────────────────────────────────────────────────────────────
 // GenerationView — output text + refined telemetry
 // ──────────────────────────────────────────────────────────────
 
@@ -875,7 +700,7 @@ function GenerationView({
           </>
         ) : (
           <p className="font-serif italic text-slate-500">
-            run inference to see how it went
+            ask GPT-2 to finish your sentence in §I to see how it went
           </p>
         )}
       </div>

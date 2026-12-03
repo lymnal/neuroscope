@@ -184,6 +184,10 @@ export interface LensStory {
 export function lensStory(
   layers: ReadonlyArray<{ top_k: readonly LayerGuess[] }>,
   answer: string,
+  /** First row that counts as the model thinking. The embedding row, read
+   *  before any layer has run, often puts most of its weight on an unrelated
+   *  token; calling that "what the model was surer of" would mislead. */
+  rivalFrom = 0,
 ): LensStory {
   const steps = answerTrajectory(layers, answer);
   const settled = settlesAt(steps);
@@ -194,7 +198,7 @@ export function lensStory(
 
   const finalProb = steps.length > 0 ? steps[steps.length - 1].prob : null;
   let rival: LensStory["rival"] = null;
-  for (let i = 0; i < layers.length; i++) {
+  for (let i = rivalFrom; i < layers.length; i++) {
     const top = layers[i].top_k[0];
     if (!top || top.token === answer) continue;
     if (rival === null || top.prob > rival.prob) {

@@ -124,7 +124,7 @@ export default function WelcomeDeck() {
         className="mt-4 grid gap-x-14 gap-y-4 font-serif text-[0.95rem] italic leading-relaxed text-slate-400 sm:grid-cols-2 sm:text-[1rem] xl:gap-x-20"
         style={{ animation: "reveal 600ms 220ms ease-out backwards" }}
       >
-        <Step n="i" body="Type a prompt in §I and click generate." />
+        <Step n="i" body="Type a sentence in §I, or pick an example, and ask one of the three questions." />
         <Step
           n="ii"
           body="Then read the inside. §III shows where each attention head looks; §IV shows what the model would have said had it stopped at each layer."

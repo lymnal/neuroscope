@@ -10,7 +10,11 @@ const vite = await createServer({
 await vite.listen();
 let browser;
 try {
-  browser = await chromium.launch();
+  // PW_CHANNEL=chrome runs this against an installed Chrome, for machines
+  // without Playwright's own browser download.
+  browser = await chromium.launch(
+    process.env.PW_CHANNEL ? { channel: process.env.PW_CHANNEL } : {},
+  );
   const context = await browser.newContext();
   const page = await context.newPage();
   const transfers = [];
@@ -51,9 +55,11 @@ try {
   const input = "fictional privacy check";
   const promptTransfers = () => transfers.filter(t => t.body?.includes(input));
   await page.goto(vite.resolvedUrls.local[0]);
-  await page.getByRole("button", { name: /load gpt-2 · 124M/i }).click();
-  await page.locator("#sec-prompt textarea").fill(input);
-  await page.locator("#sec-prompt").getByRole("button", { name: /generate & analyze in this tab/i }).click();
+  // The third card in §I downloads the model, then becomes the "write" button.
+  const start = page.locator("#sec-prompt");
+  await start.getByRole("button", { name: /download gpt-2/i }).click();
+  await start.locator("textarea").fill(input);
+  await start.getByRole("button", { name: /\bwrite\b/i }).click();
   await page.locator("#sec-generation").getByText("local fixture output", { exact: false }).last().waitFor();
   assert.equal(promptTransfers().length, 0);
 
